@@ -39,9 +39,27 @@ interface Endpoint {
   schema: string;
   staticResponse?: string;
   fieldOverrides?: string;
+  responseHeaders?: string;
   createdAt?: string;
   workspaceId?: string;
 }
+
+interface HeaderRow {
+  name: string;
+  value: string;
+}
+
+const headersToRows = (raw?: string): HeaderRow[] => {
+  try {
+    const obj = raw ? JSON.parse(raw) : {};
+    return Object.entries(obj).map(([name, value]) => ({ name, value: String(value) }));
+  } catch {
+    return [];
+  }
+};
+
+const rowsToHeaders = (rows: HeaderRow[]): Record<string, string> =>
+  Object.fromEntries(rows.filter((r) => r.name.trim()).map((r) => [r.name.trim(), r.value]));
 
 interface Stats {
   totalEndpoints: number;
@@ -100,20 +118,18 @@ const PRESET_OPTIONS = [
 
 export function App() {
 
-  const [token, setToken] = useState(localStorage.getItem('token') || '');
+  // Sessão: o backend guarda o JWT num cookie httpOnly (o JavaScript da página não tem acesso ao token).
+  const [authState, setAuthState] = useState<'checking' | 'out' | 'in'>('checking');
+  const isAuthed = authState === 'in';
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
 
   const apiFetch = async (url: string, options: any = {}) => {
-    const headers = new Headers(options.headers || {});
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-    const res = await fetch(url, { ...options, headers });
-    if (res.status === 401 || res.status === 403) {
-      setToken('');
-      localStorage.removeItem('token');
+    const res = await fetch(url, { ...options, credentials: 'same-origin' });
+    if (res.status === 401) {
+      setAuthState('out');
     }
     return res;
   };
@@ -140,6 +156,9 @@ export function App() {
   // Extracted Schema Fields & Overrides
   const [extractedFields, setExtractedFields] = useState<SchemaField[]>([]);
   const [fieldOverridesMap, setFieldOverridesMap] = useState<Record<string, string>>({});
+
+  // Headers customizados da resposta do mock
+  const [headerRows, setHeaderRows] = useState<HeaderRow[]>([]);
 
   // Preview state
   const [previewData, setPreviewData] = useState<string>('');
@@ -209,7 +228,7 @@ export function App() {
   };
 
   const fetchEndpoints = async () => {
-    if (!token || !activeWorkspace) return;
+    if (!isAuthed || !activeWorkspace) return;
     try {
       const res = await apiFetch(`${API_BASE}/_admin/endpoints?workspaceId=${activeWorkspace.id}`);
       if (!res.ok) return;
@@ -224,7 +243,7 @@ export function App() {
   };
 
   const fetchStats = async () => {
-    if (!token || !activeWorkspace) return;
+    if (!isAuthed || !activeWorkspace) return;
     try {
       const res = await apiFetch(`${API_BASE}/_admin/stats?workspaceId=${activeWorkspace.id}`);
       if (!res.ok) return;
@@ -236,7 +255,7 @@ export function App() {
   };
 
   const fetchLogs = async () => {
-    if (!token || !activeWorkspace) return;
+    if (!isAuthed || !activeWorkspace) return;
     try {
       const url = selectedEndpoint 
         ? `${API_BASE}/_admin/logs?endpointId=${selectedEndpoint.id}`
@@ -251,7 +270,7 @@ export function App() {
   };
 
   const fetchVersions = async () => {
-    if (!token || !selectedEndpoint) {
+    if (!isAuthed || !selectedEndpoint) {
       setVersions([]);
       return;
     }
@@ -266,7 +285,6 @@ export function App() {
   };
 
   const fetchCurrentUser = async () => {
-    if (!token) return;
     try {
       const res = await apiFetch(`${API_BASE}/_admin/auth/me`);
       if (res.ok) {
@@ -276,16 +294,20 @@ export function App() {
         if (data.workspaces.length > 0 && !activeWorkspace) {
           setActiveWorkspace(data.workspaces[0]);
         }
+        setAuthState('in');
+      } else {
+        setAuthState('out');
       }
     } catch (err) {
       console.error('Erro ao buscar usuário logado:', err);
+      setAuthState('out');
     }
   };
 
+  // Ao abrir o painel, descobre se já existe sessão (cookie) válida.
   useEffect(() => {
-    if (!token) return;
     fetchCurrentUser();
-  }, [token]);
+  }, []);
 
   useEffect(() => {
     if (!activeWorkspace) return;
@@ -295,13 +317,13 @@ export function App() {
   }, [activeWorkspace]);
 
   useEffect(() => {
-    if (!activeWorkspace) return;
+    if (!isAuthed || !activeWorkspace) return;
     const interval = setInterval(() => {
       fetchStats();
       fetchLogs();
     }, 4000);
     return () => clearInterval(interval);
-  }, [token, activeWorkspace]);
+  }, [authState, activeWorkspace]);
 
   useEffect(() => {
     if (activeTab === 'versions') {
@@ -356,6 +378,7 @@ export function App() {
     } catch (e) {}
 
     setFieldOverridesMap(parsedOverrides);
+    setHeaderRows(headersToRows(ep.responseHeaders));
     extractSchemaFields(ep.schema, parsedOverrides);
     generatePreview(ep.schema, previewCount, parsedOverrides);
   };
@@ -385,6 +408,7 @@ export function App() {
     setSelectedEndpoint(null);
     setFormData(newEp);
     setFieldOverridesMap({});
+    setHeaderRows([]);
     setActiveTab('config');
     extractSchemaFields(newSchema, {});
     generatePreview(newSchema, 1, {});
@@ -474,7 +498,8 @@ export function App() {
       const payload = {
         ...formData,
         workspaceId: formData.workspaceId || activeWorkspace?.id,
-        fieldOverrides: JSON.stringify(fieldOverridesMap)
+        fieldOverrides: JSON.stringify(fieldOverridesMap),
+        responseHeaders: rowsToHeaders(headerRows)
       };
 
       const res = await apiFetch(url, {
@@ -483,7 +508,10 @@ export function App() {
         body: JSON.stringify(payload)
       });
 
-      if (!res.ok) throw new Error('Erro ao salvar endpoint');
+      if (!res.ok) {
+        const detail = await res.json().catch(() => ({}));
+        throw new Error(detail.error || 'Erro ao salvar endpoint');
+      }
       const saved = await res.json();
 
       showNotification(selectedEndpoint?.id ? 'Mock atualizado com sucesso! ⚡' : 'Novo Mock criado com sucesso! 🚀', 'success');
@@ -578,13 +606,15 @@ export function App() {
     const epId = selectedEndpoint?.id;
     const confirmMsg = epId
       ? `Deseja realmente limpar os logs do mock "${selectedEndpoint.name}"?`
-      : 'Deseja realmente limpar TODOS os logs de telemetria?';
+      : `Deseja realmente limpar TODOS os logs do workspace "${activeWorkspace?.name}"?`;
 
     setConfirmDialog({
       msg: confirmMsg,
       onConfirm: async () => {
         try {
-          const url = epId ? `${API_BASE}/_admin/logs?endpointId=${epId}` : `${API_BASE}/_admin/logs`;
+          const url = epId
+            ? `${API_BASE}/_admin/logs?endpointId=${epId}`
+            : `${API_BASE}/_admin/logs?workspaceId=${activeWorkspace?.id}`;
           await apiFetch(url, { method: 'DELETE' });
           showNotification('Logs de telemetria limpos com sucesso! 🧹', 'success');
           await fetchLogs();
@@ -640,26 +670,53 @@ export function App() {
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoggingIn) return;
     setLoginError('');
+    setIsLoggingIn(true);
     try {
       const res = await fetch(`${API_BASE}/_admin/auth/login`, {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: loginEmail, password: loginPassword })
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Erro no login');
-      setToken(data.token);
       setCurrentUser(data.user);
       setUserWorkspaces(data.workspaces);
       if (data.workspaces?.length > 0) setActiveWorkspace(data.workspaces[0]);
-      localStorage.setItem('token', data.token);
+      setLoginPassword('');
+      setAuthState('in');
     } catch (err: any) {
       setLoginError(err.message);
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
-  if (!token) {
+  const handleLogout = async () => {
+    try {
+      await fetch(`${API_BASE}/_admin/auth/logout`, { method: 'POST', credentials: 'same-origin' });
+    } catch {
+      // mesmo sem resposta, a sessão local é encerrada
+    }
+    setAuthState('out');
+    setCurrentUser(null);
+    setActiveWorkspace(null);
+    setUserWorkspaces([]);
+    setSelectedEndpoint(null);
+    setEndpoints([]);
+  };
+
+  if (authState === 'checking') {
+    return (
+      <div style={{minHeight: '100vh', backgroundColor: '#0a0a0a', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#a3a3a3', fontFamily: 'sans-serif'}} role="status">
+        Carregando o painel...
+      </div>
+    );
+  }
+
+  if (!isAuthed) {
     return (
       <div style={{minHeight: '100vh', backgroundColor: '#0a0a0a', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'sans-serif', color: '#fff', padding: '1rem'}}>
         <div style={{width: '100%', maxWidth: '400px', backgroundColor: '#171717', border: '1px solid #262626', padding: '2rem', borderRadius: '12px', boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.5)'}}>
@@ -683,9 +740,12 @@ export function App() {
               <label style={{display: 'block', fontSize: '0.75rem', fontWeight: '500', color: '#a3a3a3', textTransform: 'uppercase', marginBottom: '4px'}}>Senha</label>
               <input id="login-password" name="password" type="password" required value={loginPassword} onChange={e => setLoginPassword(e.target.value)} placeholder="••••••••" style={{width: '100%', backgroundColor: '#0a0a0a', border: '1px solid #262626', borderRadius: '8px', padding: '0.75rem 1rem', color: '#fff', outline: 'none', boxSizing: 'border-box'}} />
             </div>
-            <button type="submit" style={{width: '100%', backgroundColor: '#4f46e5', color: '#fff', fontWeight: '500', padding: '0.75rem', borderRadius: '8px', marginTop: '0.5rem', cursor: 'pointer', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'}}>
-              <Server size={18} /> Entrar no Painel
+            <button type="submit" disabled={isLoggingIn} aria-busy={isLoggingIn} style={{width: '100%', backgroundColor: '#4f46e5', color: '#fff', fontWeight: '500', padding: '0.75rem', borderRadius: '8px', marginTop: '0.5rem', cursor: isLoggingIn ? 'wait' : 'pointer', opacity: isLoggingIn ? 0.7 : 1, border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px'}}>
+              <Server size={18} /> {isLoggingIn ? 'Entrando...' : 'Entrar no Painel'}
             </button>
+            <p style={{ fontSize: '0.75rem', color: '#737373', margin: 0, lineHeight: 1.5 }}>
+              Primeiro acesso: a senha do administrador aparece no log do servidor (ou é a definida em <code>ADMIN_PASSWORD</code>).
+            </p>
           </form>
         </div>
       </div>
@@ -701,6 +761,8 @@ export function App() {
             className="btn-icon"
             onClick={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
             title={isSidebarCollapsed ? "Expandir lista de mocks" : "Colapsar lista de mocks"}
+            aria-label={isSidebarCollapsed ? "Expandir lista de mocks" : "Colapsar lista de mocks"}
+            aria-expanded={!isSidebarCollapsed}
           >
             {isSidebarCollapsed ? <PanelLeft size={17} /> : <PanelLeftClose size={17} />}
           </button>
@@ -821,6 +883,7 @@ export function App() {
                     }, 100);
                   }}
                   title="Novo Workspace"
+                  aria-label="Novo Workspace"
                   style={{
                     background: 'linear-gradient(135deg, var(--primary), var(--primary-hover))', border: 'none', color: '#fff', 
                     width: '38px', borderRadius: '8px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer'
@@ -880,12 +943,9 @@ export function App() {
             <button className="btn-secondary" onClick={() => setShowSettings(true)} style={{ flex: 1, padding: '8px' }}>
               <SettingsIcon size={14} /> Ajustes & Conta
             </button>
-            <button 
-              className="btn-secondary" 
-              onClick={() => {
-                setToken('');
-                localStorage.removeItem('token');
-              }} 
+            <button
+              className="btn-secondary"
+              onClick={handleLogout}
               style={{ padding: '8px', color: '#EF4444', display: 'flex', alignItems: 'center', gap: '6px' }}
               title="Sair"
             >
@@ -898,9 +958,9 @@ export function App() {
         <main className="editor-section">
           {/* Notification Toast */}
           {notification && (
-            <div style={{
-              position: 'absolute',
-              top: '60px',
+            <div role="status" aria-live="polite" style={{
+              position: 'fixed',
+              top: '72px',
               right: '24px',
               background: notification.type === 'success' ? 'linear-gradient(135deg, #10B981, #059669)' : 'linear-gradient(135deg, #EF4444, #B91C1C)',
               color: 'white',
@@ -954,7 +1014,7 @@ export function App() {
 
           {/* Navigation Tabs Bar with Navigation Arrows */}
           <div className="tabs-container">
-            <button className="tab-nav-arrow" onClick={() => scrollTabs('left')} title="Rolar abas para esquerda">
+            <button className="tab-nav-arrow" onClick={() => scrollTabs('left')} title="Rolar abas para esquerda" aria-label="Rolar abas para esquerda">
               <ChevronLeft size={16} />
             </button>
 
@@ -999,7 +1059,7 @@ export function App() {
               )}
             </div>
 
-            <button className="tab-nav-arrow" onClick={() => scrollTabs('right')} title="Rolar abas para direita">
+            <button className="tab-nav-arrow" onClick={() => scrollTabs('right')} title="Rolar abas para direita" aria-label="Rolar abas para direita">
               <ChevronRight size={16} />
             </button>
 
@@ -1040,14 +1100,18 @@ export function App() {
                   </div>
 
                   <div className="form-group">
-                    <label>Caminho (Path URL)</label>
+                    <label htmlFor="endpoint-path">Caminho (Path URL)</label>
                     <input
+                      id="endpoint-path"
                       type="text"
                       className="form-control font-mono"
                       value={formData.path || ''}
                       onChange={(e) => setFormData({ ...formData, path: e.target.value })}
-                      placeholder="/api/v1/clientes"
+                      placeholder="/api/v1/clientes/:id ou /api/v1/clientes?status=ativo"
                     />
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                      Use <code>:nome</code> para parâmetros e <code>?campo=valor</code> para exigir uma query.
+                    </span>
                   </div>
 
                   <div className="form-group">
@@ -1143,6 +1207,60 @@ export function App() {
                     />
                   </div>
                 </div>
+
+                <hr style={{ borderColor: 'var(--border-color)', margin: '6px 0' }} />
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <h4 className="card-title" style={{ fontSize: '0.825rem', color: 'var(--text-muted)' }}>
+                    Headers da Resposta
+                  </h4>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => setHeaderRows([...headerRows, { name: '', value: '' }])}
+                  >
+                    <Plus size={13} /> Adicionar header
+                  </button>
+                </div>
+                {headerRows.length === 0 ? (
+                  <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
+                    Nenhum header customizado. Ex.: <code>X-Total-Count</code>, <code>X-Rate-Limit-Remaining</code>.
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {headerRows.map((row, idx) => (
+                      <div key={idx} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          className="form-control font-mono"
+                          aria-label={`Nome do header ${idx + 1}`}
+                          placeholder="X-Total-Count"
+                          value={row.name}
+                          onChange={(e) => setHeaderRows(headerRows.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)))}
+                          style={{ flex: 1 }}
+                        />
+                        <input
+                          type="text"
+                          className="form-control font-mono"
+                          aria-label={`Valor do header ${idx + 1}`}
+                          placeholder="42"
+                          value={row.value}
+                          onChange={(e) => setHeaderRows(headerRows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))}
+                          style={{ flex: 1 }}
+                        />
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          aria-label={`Remover header ${row.name || idx + 1}`}
+                          title="Remover header"
+                          onClick={() => setHeaderRows(headerRows.filter((_, i) => i !== idx))}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1186,9 +1304,21 @@ export function App() {
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <h3 className="card-title"><Zap size={17} /> Visualização da Massa de Dados (Preview)</h3>
                     <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                      <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Qtde:</span>
-                      <button className="btn-secondary btn-sm" onClick={() => { setPreviewCount(1); generatePreview(formData.schema, 1); }}>1</button>
-                      <button className="btn-secondary btn-sm" onClick={() => { setPreviewCount(5); generatePreview(formData.schema, 5); }}>5</button>
+                      <label htmlFor="preview-count" style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Qtde:</label>
+                      <input
+                        id="preview-count"
+                        type="number"
+                        min={1}
+                        max={100}
+                        className="form-control"
+                        style={{ width: '72px', height: '28px', fontSize: '0.78rem' }}
+                        value={previewCount}
+                        onChange={(e) => {
+                          const n = Math.min(100, Math.max(1, Number(e.target.value) || 1));
+                          setPreviewCount(n);
+                          generatePreview(formData.schema, n);
+                        }}
+                      />
                     </div>
                   </div>
                   <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
@@ -1540,8 +1670,7 @@ export function App() {
 
       {showSettings && currentUser && (
         <Settings 
-          user={currentUser} 
-          token={token} 
+          user={currentUser}
           onClose={() => setShowSettings(false)} 
           apiFetch={apiFetch} 
           showNotification={showNotification}
