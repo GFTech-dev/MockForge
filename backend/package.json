@@ -3,29 +3,30 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "dev": "ts-node-dev --respawn --transpile-only src/index.ts",
+    "dev": "tsx watch src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@faker-js/faker": "^8.4.1",
-    "@fastify/cors": "^11.3.0",
-    "@fastify/helmet": "^13.1.0",
-    "@fastify/jwt": "^10.2.1",
-    "@fastify/rate-limit": "^11.2.0",
-    "@fastify/static": "^10.1.2",
-    "@types/bcryptjs": "^2.4.6",
+    "@faker-js/faker": "^10.6.0",
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/cors": "^11.4.3",
+    "@fastify/helmet": "^13.2.0",
+    "@fastify/jwt": "^10.2.9",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
     "bcryptjs": "^3.0.3",
-    "fastify": "^5.11.2",
-    "fastify-plugin": "^5.0.1",
-    "sqlite": "^5.1.1",
-    "sqlite3": "^5.1.7",
-    "zod": "^4.4.3"
+    "fastify": "^5.12.8",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.1.2",
-    "@types/sqlite3": "^5.1.0",
-    "ts-node-dev": "^2.0.0",
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.13"
   }
 }

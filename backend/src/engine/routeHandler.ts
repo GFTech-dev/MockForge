@@ -1,193 +1,201 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../db/database';
 import { generateMockFromTemplate, parseUserSchema } from './mockGenerator';
-import { randomUUID } from 'crypto';
+import { findBestMatch, describeStatefulTarget } from './routeMatcher';
+import { randomUUID, timingSafeEqual } from 'crypto';
+
+function parseJsonObject(text: string | null | undefined): Record<string, any> {
+  if (!text) return {};
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+}
+
+function providedApiKey(request: FastifyRequest): string | undefined {
+  const header = request.headers['x-api-key'];
+  if (typeof header === 'string' && header) return header;
+  const auth = request.headers['authorization'];
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) return auth.slice(7);
+  return undefined;
+}
+
+function scopeKeyOf(scope: Record<string, string>): string {
+  const keys = Object.keys(scope).sort();
+  return keys.length ? JSON.stringify(keys.map((k) => [k, scope[k]])) : '';
+}
 
 export async function handleMockRequest(request: FastifyRequest, reply: FastifyReply) {
   const db = await getDb();
   const reqMethod = request.method.toUpperCase();
-  const rawPath = request.url.split('?')[0];
+  const url = new URL(request.url, 'http://mockforge.local');
+  const pathname = url.pathname;
 
   const allEndpoints = await db.all('SELECT * FROM endpoints');
 
-  let matchedEndpoint: any = null;
-  let urlParams: Record<string, string> = {};
-
-  for (const ep of allEndpoints) {
-    const epPath = ep.path.trim();
-
-    if (epPath === rawPath && (ep.method === 'ALL' || ep.method === reqMethod)) {
-      matchedEndpoint = ep;
-      break;
-    }
-
-    const epPattern = epPath.replace(/:[a-zA-Z0-9_]+/g, '([^/]+)');
-    const regex = new RegExp(`^${epPattern}$`);
-    const match = rawPath.match(regex);
-
-    if (match && (ep.method === 'ALL' || ep.method === reqMethod || ['GET', 'PUT', 'PATCH', 'DELETE'].includes(reqMethod))) {
-      matchedEndpoint = ep;
-      const paramNames = (epPath.match(/:[a-zA-Z0-9_]+/g) || []).map((p: string) => p.substring(1));
-      paramNames.forEach((name: string, idx: number) => {
-        urlParams[name] = match[idx + 1];
-      });
-      break;
-    }
+  // Se a requisição traz uma API key, workspaces com essa chave ganham o desempate em rotas iguais.
+  const apiKey = providedApiKey(request);
+  const preferred = new Set<string>();
+  if (apiKey) {
+    const owners = await db.all<{ id: string }>('SELECT id FROM workspaces WHERE apiKey = ?', [apiKey]);
+    owners.forEach((w) => preferred.add(w.id));
   }
 
-  if (!matchedEndpoint) {
+  const match = findBestMatch(allEndpoints, reqMethod, pathname, url.searchParams, preferred);
+  if (!match) {
     return reply.status(404).send({
       error: 'Mock Endpoint Not Found',
-      message: `Nenhum mock configurado para [${reqMethod}] ${rawPath}. Acesse o painel do MockForge para cadastrar esta rota.`,
-      path: rawPath,
+      message: `Nenhum mock configurado para [${reqMethod}] ${pathname}. Acesse o painel do MockForge para cadastrar esta rota.`,
+      path: pathname,
       method: reqMethod
     });
   }
 
-  // Verificar Segurança do Workspace
-  const workspace = await db.get('SELECT apiKey FROM workspaces WHERE id = ?', [matchedEndpoint.workspaceId]);
-  if (workspace && workspace.apiKey) {
-    const providedKey = request.headers['x-api-key'] || request.headers['authorization']?.replace('Bearer ', '');
-    if (providedKey !== workspace.apiKey) {
-      return reply.status(401).send({
-        error: 'Unauthorized',
-        message: 'Este endpoint pertence a um Workspace protegido. Uma chave de API válida é necessária (X-Api-Key ou Authorization: Bearer).'
-      });
-    }
+  const endpoint = match.endpoint;
+
+  // Workspace protegido por API key
+  const workspace = await db.get<{ apiKey: string | null }>('SELECT apiKey FROM workspaces WHERE id = ?', [endpoint.workspaceId]);
+  if (workspace?.apiKey && !(apiKey && safeEqual(apiKey, workspace.apiKey))) {
+    return reply.status(401).send({
+      error: 'Unauthorized',
+      message: 'Este endpoint pertence a um Workspace protegido. Uma chave de API válida é necessária (X-Api-Key ou Authorization: Bearer).'
+    });
   }
 
-  const shouldSimulateError = matchedEndpoint.errorRate > 0 && (Math.random() * 100) < matchedEndpoint.errorRate;
+  const shouldSimulateError = endpoint.errorRate > 0 && Math.random() * 100 < endpoint.errorRate;
 
-  if (matchedEndpoint.delayMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, matchedEndpoint.delayMs));
+  if (endpoint.delayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(endpoint.delayMs, 60_000)));
   }
 
-  const logId = randomUUID();
-  const statusCodeToReturn = shouldSimulateError ? 500 : matchedEndpoint.statusCode;
-
-  await db.run(`
-    INSERT INTO request_logs (id, endpointId, path, method, statusCode, responseDelay, isSimulatedError)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `, [logId, matchedEndpoint.id, rawPath, reqMethod, statusCodeToReturn, matchedEndpoint.delayMs, shouldSimulateError ? 1 : 0]);
+  const logRequest = (statusCode: number) =>
+    db.run(
+      `INSERT INTO request_logs (id, endpointId, path, method, statusCode, responseDelay, isSimulatedError)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [randomUUID(), endpoint.id, pathname, reqMethod, statusCode, endpoint.delayMs, shouldSimulateError ? 1 : 0]
+    );
 
   if (shouldSimulateError) {
+    await logRequest(500);
     return reply.status(500).send({
       error: 'Simulated Server Error (Chaos)',
-      message: `Esta falha foi gerada artificialmente devido à taxa de erro configurada (${matchedEndpoint.errorRate}%).`,
+      message: `Esta falha foi gerada artificialmente devido à taxa de erro configurada (${endpoint.errorRate}%).`,
       statusCode: 500
     });
   }
 
-  const schemaObj = parseUserSchema(matchedEndpoint.schema);
-  let fieldOverrides = {};
-  try {
-    if (matchedEndpoint.fieldOverrides) {
-      fieldOverrides = JSON.parse(matchedEndpoint.fieldOverrides);
+  const customHeaders = parseJsonObject(endpoint.responseHeaders);
+  const send = async (status: number, body?: unknown) => {
+    await logRequest(status);
+    for (const [name, value] of Object.entries(customHeaders)) {
+      reply.header(name, String(value));
     }
-  } catch (e) {}
+    reply.status(status);
+    return body === undefined || status === 204 ? reply.send() : reply.send(body);
+  };
 
-  const resourceId = urlParams.id || urlParams[Object.keys(urlParams)[0]];
+  const schemaObj = parseUserSchema(endpoint.schema);
+  const fieldOverrides = parseJsonObject(endpoint.fieldOverrides);
 
-  // MODO ESTÁTICO
-  if (matchedEndpoint.mode === 'static') {
-    let staticBody = {};
+  if (endpoint.mode === 'static') {
+    let staticBody: unknown;
     try {
-      staticBody = JSON.parse(matchedEndpoint.staticResponse || '{}');
+      staticBody = JSON.parse(endpoint.staticResponse || '{}');
     } catch {
-      staticBody = { message: matchedEndpoint.staticResponse || 'Static mock response' };
+      staticBody = { message: endpoint.staticResponse || 'Static mock response' };
     }
-    return reply.status(matchedEndpoint.statusCode).send(staticBody);
+    return send(endpoint.statusCode, staticBody);
   }
 
-  // MODO DINÂMICO
-  if (matchedEndpoint.mode === 'dynamic') {
-    const mockData = generateMockFromTemplate(schemaObj, fieldOverrides);
-    return reply.status(matchedEndpoint.statusCode).send(mockData);
+  if (endpoint.mode !== 'stateful') {
+    return send(endpoint.statusCode, generateMockFromTemplate(schemaObj, fieldOverrides));
   }
 
-  // MODO STATEFUL
-  if (matchedEndpoint.mode === 'stateful') {
-    if (reqMethod === 'POST') {
-      const bodyData = (request.body as any) || {};
-      const newRecordId = bodyData.id || bodyData.uuid || randomUUID();
-      const recordPayload = { id: newRecordId, ...bodyData };
+  // ---------- MODO STATEFUL ----------
+  // Os registros ficam separados por "escopo": os parâmetros do caminho que não são o id do item.
+  // Ex.: /usuarios/:userId/pedidos → pedidos do usuário 1 e do usuário 2 não se misturam.
+  const { resourceId, scope } = describeStatefulTarget(endpoint, match);
+  const scopeKey = scopeKeyOf(scope);
+  const itemTemplate = Array.isArray(schemaObj) ? schemaObj[0] : schemaObj;
+  const body = request.body;
+  const isObjectBody = body !== null && typeof body === 'object' && !Array.isArray(body);
 
-      await db.run(`
-        INSERT INTO records (id, endpointId, recordId, data)
-        VALUES (?, ?, ?, ?)
-      `, [randomUUID(), matchedEndpoint.id, String(newRecordId), JSON.stringify(recordPayload)]);
-
-      return reply.status(201).send(recordPayload);
+  if (reqMethod === 'POST') {
+    if (body !== undefined && !isObjectBody) {
+      return send(400, { error: 'Bad Request', message: 'O corpo do POST deve ser um objeto JSON.' });
     }
-
-    if (reqMethod === 'GET' && resourceId) {
-      const record = await db.get(`
-        SELECT data FROM records WHERE endpointId = ? AND recordId = ?
-      `, [matchedEndpoint.id, resourceId]);
-
-      if (!record) {
-        return reply.status(404).send({ error: 'Not Found', message: `Registro ID ${resourceId} não encontrado no Mock Stateful.` });
-      }
-      return reply.status(200).send(JSON.parse(record.data));
+    const payload = (body as Record<string, any>) || {};
+    const newId = String(resourceId ?? payload.id ?? payload.uuid ?? randomUUID());
+    const exists = await db.get('SELECT id FROM records WHERE endpointId = ? AND scopeKey = ? AND recordId = ?', [endpoint.id, scopeKey, newId]);
+    if (exists) {
+      return send(409, { error: 'Conflict', message: `Já existe um registro com ID ${newId}.` });
     }
-
-    if (reqMethod === 'GET') {
-      const records = await db.all(`
-        SELECT data FROM records WHERE endpointId = ? ORDER BY createdAt DESC
-      `, [matchedEndpoint.id]);
-
-      if (records.length === 0) {
-        const initialCount = 5;
-        const initialItems: any[] = [];
-        for (let i = 0; i < initialCount; i++) {
-          const item = generateMockFromTemplate(Array.isArray(schemaObj) ? schemaObj[0] : schemaObj, fieldOverrides);
-          if (!item.id) item.id = randomUUID();
-
-          await db.run(`
-            INSERT INTO records (id, endpointId, recordId, data)
-            VALUES (?, ?, ?, ?)
-          `, [randomUUID(), matchedEndpoint.id, String(item.id), JSON.stringify(item)]);
-
-          initialItems.push(item);
-        }
-        return reply.status(200).send(initialItems);
-      }
-
-      const listData = records.map(r => JSON.parse(r.data));
-      return reply.status(200).send(listData);
-    }
-
-    if ((reqMethod === 'PUT' || reqMethod === 'PATCH') && resourceId) {
-      const existing = await db.get(`
-        SELECT id, data FROM records WHERE endpointId = ? AND recordId = ?
-      `, [matchedEndpoint.id, resourceId]);
-
-      if (!existing) {
-        return reply.status(404).send({ error: 'Not Found', message: `Registro ID ${resourceId} não encontrado para atualização.` });
-      }
-
-      const currentData = JSON.parse(existing.data);
-      const updatedData = { ...currentData, ...(request.body as any) };
-
-      await db.run(`
-        UPDATE records SET data = ? WHERE id = ?
-      `, [JSON.stringify(updatedData), existing.id]);
-
-      return reply.status(200).send(updatedData);
-    }
-
-    if (reqMethod === 'DELETE' && resourceId) {
-      const result = await db.run(`
-        DELETE FROM records WHERE endpointId = ? AND recordId = ?
-      `, [matchedEndpoint.id, resourceId]);
-
-      if (!result.changes || result.changes === 0) {
-        return reply.status(404).send({ error: 'Not Found', message: `Registro ID ${resourceId} não encontrado para exclusão.` });
-      }
-
-      return reply.status(200).send({ success: true, message: `Registro ID ${resourceId} removido.` });
-    }
+    const record = { ...payload, id: payload.id ?? newId };
+    await db.run('INSERT INTO records (id, endpointId, scopeKey, recordId, data) VALUES (?, ?, ?, ?, ?)', [
+      randomUUID(), endpoint.id, scopeKey, newId, JSON.stringify(record)
+    ]);
+    return send(201, record);
   }
 
-  return reply.status(matchedEndpoint.statusCode).send(generateMockFromTemplate(schemaObj, fieldOverrides));
+  if (reqMethod === 'GET' && resourceId !== undefined) {
+    const row = await db.get<{ data: string }>('SELECT data FROM records WHERE endpointId = ? AND scopeKey = ? AND recordId = ?', [endpoint.id, scopeKey, resourceId]);
+    if (!row) {
+      return send(404, { error: 'Not Found', message: `Registro ID ${resourceId} não encontrado no Mock Stateful.` });
+    }
+    return send(200, JSON.parse(row.data));
+  }
+
+  if (reqMethod === 'GET') {
+    const rows = await db.all<{ data: string }>('SELECT data FROM records WHERE endpointId = ? AND scopeKey = ? ORDER BY createdAt DESC', [endpoint.id, scopeKey]);
+    if (rows.length > 0) {
+      return send(200, rows.map((r) => JSON.parse(r.data)));
+    }
+    // Coleção vazia: gera uma massa inicial de 5 itens e a persiste.
+    const items: any[] = [];
+    for (let i = 0; i < 5; i++) {
+      const item = generateMockFromTemplate(itemTemplate, fieldOverrides);
+      if (item.id === undefined || item.id === null) item.id = randomUUID();
+      await db.run('INSERT INTO records (id, endpointId, scopeKey, recordId, data) VALUES (?, ?, ?, ?, ?)', [
+        randomUUID(), endpoint.id, scopeKey, String(item.id), JSON.stringify(item)
+      ]);
+      items.push(item);
+    }
+    return send(200, items);
+  }
+
+  if ((reqMethod === 'PUT' || reqMethod === 'PATCH') && resourceId !== undefined) {
+    if (!isObjectBody) {
+      return send(400, { error: 'Bad Request', message: 'O corpo deve ser um objeto JSON.' });
+    }
+    const row = await db.get<{ id: string; data: string }>('SELECT id, data FROM records WHERE endpointId = ? AND scopeKey = ? AND recordId = ?', [endpoint.id, scopeKey, resourceId]);
+    if (!row) {
+      return send(404, { error: 'Not Found', message: `Registro ID ${resourceId} não encontrado para atualização.` });
+    }
+    const current = JSON.parse(row.data);
+    // PUT substitui o registro (mantendo o id); PATCH mescla os campos enviados.
+    const updated = reqMethod === 'PUT'
+      ? { ...(body as Record<string, any>), id: current.id }
+      : { ...current, ...(body as Record<string, any>), id: current.id };
+    await db.run('UPDATE records SET data = ? WHERE id = ?', [JSON.stringify(updated), row.id]);
+    return send(200, updated);
+  }
+
+  if (reqMethod === 'DELETE' && resourceId !== undefined) {
+    const result = await db.run('DELETE FROM records WHERE endpointId = ? AND scopeKey = ? AND recordId = ?', [endpoint.id, scopeKey, resourceId]);
+    if (result.changes === 0) {
+      return send(404, { error: 'Not Found', message: `Registro ID ${resourceId} não encontrado para exclusão.` });
+    }
+    return send(200, { success: true, message: `Registro ID ${resourceId} removido.` });
+  }
+
+  reply.header('Allow', resourceId === undefined ? 'GET, POST' : 'GET, PUT, PATCH, DELETE');
+  return send(405, { error: 'Method Not Allowed', message: `${reqMethod} não é suportado ${resourceId === undefined ? 'na coleção' : 'no item'} de um mock stateful.` });
 }
