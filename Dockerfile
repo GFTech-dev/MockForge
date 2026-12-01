@@ -1,35 +1,39 @@
-# STAGE 1: Build do Frontend React
-FROM node:20-bookworm-slim AS frontend-builder
+# syntax=docker/dockerfile:1
+
+# STAGE 1: build do frontend (React + Vite)
+FROM node:24-bookworm-slim AS frontend-builder
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
-RUN npm install
+RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 RUN npm run build
 
-# STAGE 2: Build do Backend & Imagem Final
-FROM node:20-bookworm-slim AS final
+# STAGE 2: build do backend (TypeScript)
+FROM node:24-bookworm-slim AS backend-builder
+WORKDIR /app
+COPY backend/package*.json ./
+RUN npm ci --no-audit --no-fund
+COPY backend/ ./
+RUN npm run build && npm prune --omit=dev
+
+# STAGE 3: imagem final (sem compiladores nem dependências de desenvolvimento)
+FROM node:24-bookworm-slim AS final
+ENV NODE_ENV=production \
+    PORT=3001 \
+    DB_PATH=/app/data/mockforge.db
 WORKDIR /app
 
+COPY --from=backend-builder --chown=node:node /app/package.json ./
+COPY --from=backend-builder --chown=node:node /app/node_modules ./node_modules
+COPY --from=backend-builder --chown=node:node /app/dist ./dist
+COPY --from=frontend-builder --chown=node:node /app/frontend/dist ./public
 
-# Copiar package.json e instalar dependências
-COPY backend/package*.json ./
-RUN npm install
-
-# Copiar código-fonte do backend
-COPY backend/ ./
-
-# Copiar build do frontend para ser servido estaticamente pelo Fastify
-COPY --from=frontend-builder /app/frontend/dist ./public
-
-# Compilar TypeScript
-RUN npm run build
-
-# Criar pasta para volume SQLite
-RUN mkdir -p /app/data
-
-ENV PORT=3001
-ENV DB_PATH=/app/data/mockforge.db
+# Pasta do volume SQLite, gravável pelo usuário sem privilégios "node" (uid 1000)
+RUN mkdir -p /app/data && chown node:node /app/data
+USER node
 
 EXPOSE 3001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||3001)+'/_admin/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 
-CMD ["npm", "start"]
+CMD ["node", "dist/index.js"]
