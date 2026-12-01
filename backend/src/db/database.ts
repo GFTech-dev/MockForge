@@ -1,26 +1,98 @@
-import { open, Database } from 'sqlite';
-import sqlite3 from 'sqlite3';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import bcrypt from 'bcryptjs';
 import path from 'path';
 import fs from 'fs';
+import { randomBytes, randomUUID } from 'crypto';
+import { DEMO_ENDPOINTS } from './seed';
 
-const dbPath = process.env.DB_PATH || path.join(__dirname, '../../data/mockforge.db');
-
-const dir = path.dirname(dbPath);
-if (!fs.existsSync(dir)) {
-  fs.mkdirSync(dir, { recursive: true });
+/**
+ * Camada fina sobre o SQLite nativo do Node (node:sqlite), com a mesma interface assíncrona
+ * (get/all/run/exec) que o restante do código já usava com o pacote `sqlite` + driver `sqlite3`.
+ * Sem dependência nativa: nada a compilar no `npm install` nem na imagem Docker.
+ */
+export interface RunResult {
+  changes: number;
+  lastInsertRowid: number | bigint;
 }
 
-let dbInstance: Database | null = null;
+export interface Db {
+  get<T = any>(sql: string, params?: unknown[]): Promise<T | undefined>;
+  all<T = any>(sql: string, params?: unknown[]): Promise<T[]>;
+  run(sql: string, params?: unknown[]): Promise<RunResult>;
+  exec(sql: string): Promise<void>;
+  close(): void;
+}
 
-export async function getDb(): Promise<Database> {
-  if (dbInstance) return dbInstance;
-
-  dbInstance = await open({
-    filename: dbPath,
-    driver: sqlite3.Database
+function toSqlParams(params: unknown[] = []): SQLInputValue[] {
+  return params.map((p) => {
+    if (p === undefined) return null;
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    return p as SQLInputValue;
   });
+}
 
-  await dbInstance.exec(`
+function wrap(raw: DatabaseSync): Db {
+  return {
+    async get(sql, params) {
+      return raw.prepare(sql).get(...toSqlParams(params)) as any;
+    },
+    async all(sql, params) {
+      return raw.prepare(sql).all(...toSqlParams(params)) as any[];
+    },
+    async run(sql, params) {
+      const r = raw.prepare(sql).run(...toSqlParams(params));
+      return { changes: Number(r.changes), lastInsertRowid: r.lastInsertRowid };
+    },
+    async exec(sql) {
+      raw.exec(sql);
+    },
+    close() {
+      raw.close();
+    }
+  };
+}
+
+export function resolveDbPath(): string {
+  return process.env.DB_PATH || path.join(__dirname, '../../data/mockforge.db');
+}
+
+let dbInstance: Db | null = null;
+let dbInit: Promise<Db> | null = null;
+
+export async function getDb(): Promise<Db> {
+  if (dbInstance) return dbInstance;
+  if (!dbInit) dbInit = initDb(resolveDbPath());
+  dbInstance = await dbInit;
+  return dbInstance;
+}
+
+/** Usado pelos testes para começar de um banco limpo. */
+export function closeDb() {
+  dbInstance?.close();
+  dbInstance = null;
+  dbInit = null;
+}
+
+async function columnExists(db: Db, table: string, column: string): Promise<boolean> {
+  const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
+  return cols.some((c) => c.name === column);
+}
+
+async function addColumnIfMissing(db: Db, table: string, column: string, definition: string) {
+  if (!(await columnExists(db, table, column))) {
+    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+async function initDb(dbPath: string): Promise<Db> {
+  if (dbPath !== ':memory:') {
+    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  }
+
+  const db = wrap(new DatabaseSync(dbPath));
+  await db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+
+  await db.exec(`
     CREATE TABLE IF NOT EXISTS endpoints (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -57,6 +129,7 @@ export async function getDb(): Promise<Database> {
       isSimulatedError INTEGER DEFAULT 0,
       timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
     );
+
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -106,46 +179,84 @@ export async function getDb(): Promise<Database> {
       FOREIGN KEY(endpointId) REFERENCES endpoints(id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS idx_endpoint_versions_endpointId ON endpoint_versions(endpointId);
+    CREATE INDEX IF NOT EXISTS idx_request_logs_endpointId ON request_logs(endpointId);
   `);
 
-  // Migration de seguranca caso a coluna fieldOverrides nao exista em bancos antigos
-  try {
-    await dbInstance.exec(`ALTER TABLE endpoints ADD COLUMN fieldOverrides TEXT`);
-  } catch (e) {
-    // Coluna ja existe
+  // --- Migrações incrementais (bancos criados por versões anteriores) ---
+  await addColumnIfMissing(db, 'endpoints', 'fieldOverrides', 'TEXT');
+  await addColumnIfMissing(db, 'endpoints', 'workspaceId', 'TEXT');
+  await addColumnIfMissing(db, 'endpoints', 'responseHeaders', 'TEXT');
+  await addColumnIfMissing(db, 'endpoint_versions', 'responseHeaders', 'TEXT');
+  await addColumnIfMissing(db, 'workspaces', 'apiKey', 'TEXT');
+  await addColumnIfMissing(db, 'records', 'scopeKey', "TEXT NOT NULL DEFAULT ''");
+  await addColumnIfMissing(db, 'users', 'failedLoginAttempts', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing(db, 'users', 'lockedUntil', 'TEXT');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_records_lookup ON records(endpointId, scopeKey, recordId)');
+
+  await bootstrapFirstAdmin(db);
+
+  // Endpoints sem workspace (ex.: exemplos criados por versões antigas) ficavam invisíveis no painel:
+  // passam a pertencer ao workspace mais antigo.
+  const oldestWs = await db.get<{ id: string }>('SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1');
+  if (oldestWs) {
+    await db.run('UPDATE endpoints SET workspaceId = ? WHERE workspaceId IS NULL', [oldestWs.id]);
   }
 
-  // Migration for Workspace API Key
-  try {
-    await dbInstance.exec(`ALTER TABLE workspaces ADD COLUMN apiKey TEXT`);
-  } catch (e) {
-    // Coluna ja existe
+  if (dbPath !== ':memory:') console.log('✅ SQLite inicializado em:', dbPath);
+  return db;
+}
+
+/**
+ * Primeiro boot (sem nenhum usuário): cria o administrador, o workspace principal e os mocks de exemplo.
+ * A senha vem de ADMIN_PASSWORD; sem ela, é gerada aleatoriamente e exibida uma única vez no log.
+ */
+async function bootstrapFirstAdmin(db: Db) {
+  const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM users'))!;
+  if (count > 0) return;
+
+  const fromEnv = process.env.ADMIN_PASSWORD;
+  const password = fromEnv && fromEnv.length >= 8 ? fromEnv : randomBytes(12).toString('base64url');
+  if (fromEnv && fromEnv.length < 8) {
+    console.warn('⚠️  ADMIN_PASSWORD tem menos de 8 caracteres e foi ignorada; uma senha aleatória foi gerada.');
   }
 
-  // Create default admin user
-  const bcrypt = require('bcryptjs');
-  const adminExists = await dbInstance.get('SELECT * FROM users WHERE email = ?', ['admin@mockforge.com']);
-  if (!adminExists) {
-    const adminId = 'default-admin-id';
-    const hashed = await bcrypt.hash('admin123', 10);
-    await dbInstance.run('INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)', [adminId, 'Administrador', 'admin@mockforge.com', hashed, 'admin']);
-    
-    const wsId = 'default-workspace-id';
-    await dbInstance.run('INSERT INTO workspaces (id, name, description, ownerId) VALUES (?, ?, ?, ?)', [wsId, 'Workspace Principal', 'Workspace padrão', adminId]);
-    await dbInstance.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', ['default-member-id', wsId, adminId, 'owner']);
-  }
+  const adminEmail = 'admin@mockforge.com';
+  const adminId = randomUUID();
+  await db.run('INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)', [
+    adminId, 'Administrador', adminEmail, await bcrypt.hash(password, 10), 'admin'
+  ]);
 
-  // --- MIGRATIONS MANUAIS ---
-  try {
-    await dbInstance.run("ALTER TABLE endpoints ADD COLUMN workspaceId TEXT");
-    const defaultWs = await dbInstance.get("SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1");
-    if (defaultWs) {
-      await dbInstance.run("UPDATE endpoints SET workspaceId = ?", [defaultWs.id]);
+  const wsId = randomUUID();
+  await db.run('INSERT INTO workspaces (id, name, description, ownerId) VALUES (?, ?, ?, ?)', [
+    wsId, 'Workspace Principal', 'Workspace padrão', adminId
+  ]);
+  await db.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [
+    randomUUID(), wsId, adminId, 'owner'
+  ]);
+
+  const { count: endpointCount } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM endpoints'))!;
+  if (endpointCount === 0) {
+    for (const ep of DEMO_ENDPOINTS) {
+      await db.run(`
+        INSERT INTO endpoints (id, name, path, method, mode, statusCode, delayMs, errorRate, schema, workspaceId)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `, [randomUUID(), ep.name, ep.path, ep.method, ep.mode, ep.statusCode, ep.delayMs, ep.errorRate, JSON.stringify(ep.schema, null, 2), wsId]);
     }
-  } catch (e) {
-    // A coluna já existe, ignora o erro
   }
 
-  console.log('✅ SQLite Database initialized at:', dbPath);
-  return dbInstance;
+  if (fromEnv && fromEnv.length >= 8) {
+    console.log(`🔐 Administrador criado: ${adminEmail} (senha definida em ADMIN_PASSWORD).`);
+  } else {
+    console.log([
+      '',
+      '==================================================================',
+      '🔐 Administrador criado (primeiro boot)',
+      `   E-mail: ${adminEmail}`,
+      `   Senha:  ${password}`,
+      '   Esta senha aparece só agora. Troque-a em Ajustes & Conta.',
+      '   Para definir a senha você mesmo, use a variável ADMIN_PASSWORD.',
+      '==================================================================',
+      ''
+    ].join('\n'));
+  }
 }

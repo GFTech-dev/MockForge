@@ -1,0 +1,103 @@
+import Fastify, { FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import fastifyCookie from '@fastify/cookie';
+import fastifyStatic from '@fastify/static';
+import fastifyJwt from '@fastify/jwt';
+import fastifyHelmet from '@fastify/helmet';
+import fastifyRateLimit from '@fastify/rate-limit';
+import path from 'path';
+import fs from 'fs';
+import { adminRoutes, SESSION_COOKIE } from './routes/adminRoutes';
+import { workspaceRoutes } from './routes/workspaceRoutes';
+import { handleMockRequest } from './engine/routeHandler';
+import { getDb } from './db/database';
+import { loadConfig, type AppConfig } from './config';
+
+const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
+
+export async function buildApp(options: { logger?: boolean; config?: Partial<AppConfig> } = {}): Promise<FastifyInstance> {
+  const config = { ...loadConfig(), ...options.config };
+  const app = Fastify({ logger: options.logger ?? true, trustProxy: config.trustProxy });
+
+  await getDb();
+
+  // CORS: as rotas públicas de mock aceitam qualquer origem; o painel /_admin só as origens de ALLOWED_ORIGIN
+  // (sem ALLOWED_ORIGIN, nenhuma origem cross-site: o painel é servido pelo próprio backend, same-origin).
+  await app.register(cors, {
+    delegator: (request, callback) => {
+      const url = request.url || '';
+      if (!url.startsWith('/_admin')) {
+        return callback(null, { origin: '*', methods: CORS_METHODS });
+      }
+      return callback(null, {
+        origin: (origin, cb) => cb(null, Boolean(origin && config.adminAllowedOrigins.includes(origin))),
+        credentials: true,
+        methods: CORS_METHODS
+      });
+    }
+  });
+
+  // CSP explícita. O Monaco Editor é carregado do jsDelivr (padrão do @monaco-editor/react) e cria workers via blob:.
+  await app.register(fastifyHelmet, {
+    global: true,
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+        styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
+        fontSrc: ["'self'", 'data:', 'https://cdn.jsdelivr.net'],
+        imgSrc: ["'self'", 'data:'],
+        workerSrc: ["'self'", 'blob:'],
+        connectSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'self'"],
+        formAction: ["'self'"]
+      }
+    },
+    // O MockForge costuma rodar em http (localhost/rede interna): HSTS e upgrade forçado quebrariam o acesso.
+    strictTransportSecurity: false
+  });
+
+  await app.register(fastifyRateLimit, {
+    max: 150,
+    timeWindow: '1 minute',
+    errorResponseBuilder: (_request, context) => ({
+      statusCode: 429,
+      error: 'Too Many Requests',
+      message: `Muitas requisições deste IP. Tente novamente em ${context.after}.`
+    })
+  });
+
+  await app.register(fastifyCookie);
+  await app.register(fastifyJwt, {
+    secret: config.jwtSecret,
+    cookie: { cookieName: SESSION_COOKIE, signed: false }
+  });
+
+  app.decorate('authenticate', async (request, reply) => {
+    try {
+      await request.jwtVerify();
+    } catch {
+      return reply.status(401).send({ error: 'Não autorizado. Faça login novamente.' });
+    }
+  });
+
+  await app.register(adminRoutes, { cookieSecure: config.cookieSecure });
+  await app.register(workspaceRoutes);
+
+  const publicPath = path.join(__dirname, '../public');
+  if (fs.existsSync(publicPath)) {
+    await app.register(fastifyStatic, { root: publicPath, prefix: '/' });
+  }
+
+  app.setNotFoundHandler(async (request, reply) => {
+    if (request.url.startsWith('/_admin')) {
+      return reply.status(404).send({ error: 'Admin route not found' });
+    }
+    return handleMockRequest(request, reply);
+  });
+
+  return app;
+}

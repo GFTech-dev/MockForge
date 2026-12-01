@@ -19,24 +19,43 @@ export type FieldPreset =
   | 'date_simple'
   | 'boolean';
 
+/** Dígito verificador módulo 11 (regra da Receita Federal para CPF e CNPJ). */
+function mod11Digit(digits: number[], weights: number[]): number {
+  const sum = digits.reduce((acc, d, i) => acc + d * weights[i], 0);
+  const rest = sum % 11;
+  return rest < 2 ? 0 : 11 - rest;
+}
+
+const randomDigits = (length: number) => Array.from({ length }, () => faker.number.int({ min: 0, max: 9 }));
+const allSame = (digits: number[]) => digits.every((d) => d === digits[0]);
+
 /**
- * Função para gerar CNPJ formatado ou numérico
+ * CNPJ válido (dígitos verificadores corretos), formatado ou só números.
+ * Raiz aleatória de 8 dígitos + filial 0001.
  */
-function generateCNPJ(formatted: boolean = false): string {
-  const n = Array.from({ length: 12 }, () => faker.number.int({ min: 0, max: 9 }));
-  const d1 = faker.number.int({ min: 0, max: 9 });
-  const d2 = faker.number.int({ min: 0, max: 9 });
-  const digits = [...n, d1, d2].join('');
+export function generateCNPJ(formatted: boolean = false): string {
+  let base: number[];
+  do {
+    base = [...randomDigits(8), 0, 0, 0, 1];
+  } while (allSame(base.slice(0, 8)));
+  const d1 = mod11Digit(base, [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const d2 = mod11Digit([...base, d1], [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const digits = [...base, d1, d2].join('');
 
   if (!formatted) return digits;
   return digits.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/, '$1.$2.$3/$4-$5');
 }
 
-/**
- * Função para gerar CPF formatado ou numérico
- */
-function generateCPF(formatted: boolean = false): string {
-  const digits = faker.string.numeric(11);
+/** CPF válido (dígitos verificadores corretos), formatado ou só números. */
+export function generateCPF(formatted: boolean = false): string {
+  let base: number[];
+  do {
+    base = randomDigits(9);
+  } while (allSame(base));
+  const d1 = mod11Digit(base, [10, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const d2 = mod11Digit([...base, d1], [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const digits = [...base, d1, d2].join('');
+
   if (!formatted) return digits;
   return digits.replace(/^(\d{3})(\d{3})(\d{3})(\d{2})$/, '$1.$2.$3-$4');
 }
@@ -111,14 +130,14 @@ function generateValueByKeyName(key: string, valueHint?: any, overrides?: Record
   const isOriginalNumber = typeof valueHint === 'number';
   const isOriginalBoolean = typeof valueHint === 'boolean';
 
-  // CNPJ
+  // CNPJ / CPF: segue o formato do exemplo (com máscara se o exemplo tiver pontuação)
+  const looksFormatted = typeof valueHint === 'string' && /[.\-/]/.test(valueHint);
   if (lowerKey.includes('cnpj')) {
-    return generateCNPJ(false);
+    return generateCNPJ(looksFormatted);
   }
 
-  // CPF
   if (lowerKey.includes('cpf')) {
-    return generateCPF(false);
+    return generateCPF(looksFormatted);
   }
 
   // UUID, Senha, Token
