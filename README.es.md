@@ -14,6 +14,19 @@ Recibe la estructura de cualquier modelo o contrato de documentación (JSON / Op
 
 ---
 
+## 📸 Capturas
+
+Panel de administración ejecutándose localmente con los tres mocks de ejemplo.
+
+| | |
+|---|---|
+| ![Inicio de sesión](docs/prints/01-login.png) **Inicio de sesión** | ![Configuración del mock: ruta, método, modo (SQLite con estado o Faker dinámico), estado, latencia y caos](docs/prints/02-configuracoes.png) **Configuración del mock: ruta, método, modo (SQLite con estado o Faker dinámico), estado, latencia y caos** |
+| ![Modelo JSON y schema usados para generar los datos](docs/prints/03-modelo-json.png) **Modelo JSON y schema usados para generar los datos** | ![Tipado de los campos y elección del generador](docs/prints/04-overrides.png) **Tipado de los campos y elección del generador** |
+| ![Probador: envía la petición y muestra los headers y el cuerpo generado](docs/prints/08-playground-faker.png) **Probador: envía la petición y muestra los headers y el cuerpo generado** | ![Telemetría y logs de las llamadas](docs/prints/06-logs.png) **Telemetría y logs de las llamadas** |
+| ![Historial de versiones de cada mock](docs/prints/07-versoes.png) **Historial de versiones de cada mock** | ![Configuración de acceso (perfil, workspaces y usuarios)](docs/prints/09-ajustes.png) **Configuración de acceso (perfil, workspaces y usuarios)** |
+
+---
+
 ## 🏗️ Arquitectura
 
 ```mermaid
