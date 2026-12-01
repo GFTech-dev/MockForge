@@ -1,0 +1,174 @@
+import { ADMIN, createEndpoint, defaultWorkspaceId, login, startApp } from './helpers';
+import { after, before, describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import type { FastifyInstance } from 'fastify';
+import { generateCNPJ, generateCPF } from '../src/engine/mockGenerator';
+import { compileRoute, findBestMatch } from '../src/engine/routeMatcher';
+
+function validCpf(cpf: string) {
+  const d = cpf.replace(/\D/g, '').split('').map(Number);
+  if (d.length !== 11 || d.every((x) => x === d[0])) return false;
+  const dv = (n: number) => {
+    const sum = d.slice(0, n).reduce((acc, x, i) => acc + x * (n + 1 - i), 0);
+    const r = sum % 11;
+    return r < 2 ? 0 : 11 - r;
+  };
+  return dv(9) === d[9] && dv(10) === d[10];
+}
+
+function validCnpj(cnpj: string) {
+  const d = cnpj.replace(/\D/g, '').split('').map(Number);
+  if (d.length !== 14) return false;
+  const dv = (n: number) => {
+    const weights = n === 12 ? [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2] : [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+    const r = d.slice(0, n).reduce((acc, x, i) => acc + x * weights[i], 0) % 11;
+    return r < 2 ? 0 : 11 - r;
+  };
+  return dv(12) === d[12] && dv(13) === d[13];
+}
+
+describe('documentos brasileiros (#31)', () => {
+  it('CPF e CNPJ gerados passam na validação módulo 11', () => {
+    for (let i = 0; i < 300; i++) {
+      assert.ok(validCpf(generateCPF(false)));
+      assert.ok(validCnpj(generateCNPJ(false)));
+    }
+    assert.match(generateCPF(true), /^\d{3}\.\d{3}\.\d{3}-\d{2}$/);
+    assert.match(generateCNPJ(true), /^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/);
+  });
+});
+
+describe('casamento de rotas', () => {
+  const ep = (id: string, path: string, method = 'GET', mode = 'dynamic') => ({ id, path, method, mode });
+  const q = (s = '') => new URLSearchParams(s);
+
+  it('trata o caminho como texto, não como expressão regular', () => {
+    const eps = [ep('a', '/api/v1.0/itens')];
+    assert.ok(findBestMatch(eps, 'GET', '/api/v1.0/itens', q()));
+    assert.equal(findBestMatch(eps, 'GET', '/api/v1X0/itens', q()), null);
+    assert.doesNotThrow(() => compileRoute(ep('b', '/api/(*)+[')));
+  });
+
+  it('usa a query string para escolher o mock (#29)', () => {
+    const eps = [ep('todos', '/usuarios'), ep('ativos', '/usuarios?status=ativo'), ep('inativos', '/usuarios?status=inativo')];
+    assert.equal(findBestMatch(eps, 'GET', '/usuarios', q('status=ativo'))!.endpoint.id, 'ativos');
+    assert.equal(findBestMatch(eps, 'GET', '/usuarios', q('status=inativo'))!.endpoint.id, 'inativos');
+    assert.equal(findBestMatch(eps, 'GET', '/usuarios', q())!.endpoint.id, 'todos');
+  });
+
+  it('rota fixa vence rota com parâmetro', () => {
+    const eps = [ep('param', '/usuarios/:id'), ep('fixa', '/usuarios/me')];
+    assert.equal(findBestMatch(eps, 'GET', '/usuarios/me', q())!.endpoint.id, 'fixa');
+    assert.equal(findBestMatch(eps, 'GET', '/usuarios/42', q())!.endpoint.id, 'param');
+  });
+
+  it('endpoint não-stateful só responde ao método configurado', () => {
+    const eps = [ep('post', '/pedidos', 'POST')];
+    assert.equal(findBestMatch(eps, 'GET', '/pedidos', q()), null);
+    assert.ok(findBestMatch(eps, 'POST', '/pedidos', q()));
+  });
+});
+
+describe('mocks em execução', () => {
+  let app: FastifyInstance;
+  let cookie: string;
+  let wsId: string;
+
+  before(async () => {
+    app = await startApp();
+    cookie = await login(app, ADMIN.email, ADMIN.password);
+    wsId = await defaultWorkspaceId(app, cookie);
+  });
+
+  after(async () => {
+    await app.close();
+  });
+
+  it('stateful com parâmetros aninhados separa os registros por pai (#28)', async () => {
+    await createEndpoint(app, cookie, {
+      name: 'Pedidos do usuário', path: '/api/usuarios/:userId/pedidos', mode: 'stateful',
+      schema: { id: 'uuid', produto: 'x' }, workspaceId: wsId
+    });
+
+    const p1 = await app.inject({ method: 'POST', url: '/api/usuarios/1/pedidos', payload: { produto: 'Teclado' } });
+    assert.equal(p1.statusCode, 201);
+    const p2 = await app.inject({ method: 'POST', url: '/api/usuarios/2/pedidos', payload: { produto: 'Mouse' } });
+    assert.equal(p2.statusCode, 201);
+
+    const list1 = (await app.inject({ method: 'GET', url: '/api/usuarios/1/pedidos' })).json();
+    assert.equal(list1.length, 1);
+    assert.equal(list1[0].produto, 'Teclado');
+
+    const pedidoId = p1.json().id;
+    assert.equal((await app.inject({ method: 'GET', url: `/api/usuarios/1/pedidos/${pedidoId}` })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/usuarios/2/pedidos/${pedidoId}` })).statusCode, 404, 'o pedido do usuário 1 não aparece no usuário 2');
+
+    const patched = await app.inject({ method: 'PATCH', url: `/api/usuarios/1/pedidos/${pedidoId}`, payload: { status: 'pago' } });
+    assert.deepEqual({ produto: patched.json().produto, status: patched.json().status }, { produto: 'Teclado', status: 'pago' });
+
+    const replaced = await app.inject({ method: 'PUT', url: `/api/usuarios/1/pedidos/${pedidoId}`, payload: { produto: 'Monitor' } });
+    assert.equal(replaced.json().status, undefined, 'PUT substitui o registro');
+    assert.equal(replaced.json().id, pedidoId);
+
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/usuarios/1/pedidos/${pedidoId}` })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/api/usuarios/1/pedidos/${pedidoId}` })).statusCode, 404);
+  });
+
+  it('o mock de exemplo stateful aceita POST na coleção', async () => {
+    const res = await app.inject({ method: 'POST', url: '/api/v1/usuarios', payload: { nome: 'Ana' } });
+    assert.equal(res.statusCode, 201);
+  });
+
+  it('aplica headers de resposta customizados (#30)', async () => {
+    await createEndpoint(app, cookie, {
+      name: 'Com headers', path: '/api/com-headers', schema: { ok: true }, workspaceId: wsId,
+      responseHeaders: { 'X-Total-Count': '42', 'X-Rate-Limit-Remaining': '99' }
+    });
+    const res = await app.inject({ method: 'GET', url: '/api/com-headers' });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['x-total-count'], '42');
+    assert.equal(res.headers['x-rate-limit-remaining'], '99');
+  });
+
+  it('recusa headers proibidos ou com quebra de linha', async () => {
+    const bad = await app.inject({
+      method: 'POST', url: '/_admin/endpoints', headers: { cookie },
+      payload: { name: 'x', path: '/x', schema: {}, workspaceId: wsId, responseHeaders: { 'Content-Length': '1' } }
+    });
+    assert.equal(bad.statusCode, 400);
+  });
+
+  it('workspace com API key exige a chave', async () => {
+    const ws = await app.inject({ method: 'POST', url: '/_admin/workspaces', headers: { cookie }, payload: { name: 'Protegido' } });
+    const protectedWs = ws.json().id;
+    await createEndpoint(app, cookie, { name: 'Protegido', path: '/api/protegido', schema: { a: 1 }, workspaceId: protectedWs });
+    const key = (await app.inject({ method: 'POST', url: `/_admin/workspaces/${protectedWs}/apikey`, headers: { cookie }, payload: { action: 'generate' } })).json().apiKey;
+
+    assert.equal((await app.inject({ method: 'GET', url: '/api/protegido' })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/protegido', headers: { 'x-api-key': 'errada' } })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/protegido', headers: { 'x-api-key': key } })).statusCode, 200);
+  });
+
+  it('preview limita a quantidade e valida o corpo', async () => {
+    const ok = await app.inject({ method: 'POST', url: '/_admin/preview', headers: { cookie }, payload: { schema: { cpf: '000' }, count: 3 } });
+    assert.equal(ok.json().length, 3);
+    assert.ok(ok.json().every((item: any) => validCpf(item.cpf)));
+    const tooMany = await app.inject({ method: 'POST', url: '/_admin/preview', headers: { cookie }, payload: { schema: {}, count: 100000 } });
+    assert.equal(tooMany.statusCode, 400);
+  });
+
+  it('logs paginados com X-Total-Count (#23)', async () => {
+    for (let i = 0; i < 3; i++) await app.inject({ method: 'GET', url: '/api/v1/produtos' });
+    const res = await app.inject({ method: 'GET', url: `/_admin/logs?workspaceId=${wsId}&limit=2`, headers: { cookie } });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.json().length, 2);
+    assert.ok(Number(res.headers['x-total-count']) >= 3);
+  });
+
+  it('OpenAPI inclui query, headers e rotas de item do stateful', async () => {
+    const res = await app.inject({ method: 'GET', url: `/_admin/workspaces/${wsId}/openapi.json`, headers: { cookie } });
+    const spec = res.json();
+    assert.ok(spec.paths['/api/usuarios/{userId}/pedidos/{id}']);
+    assert.ok(spec.paths['/api/com-headers'].get.responses['200'].headers['X-Total-Count']);
+  });
+});
