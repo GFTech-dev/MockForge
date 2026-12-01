@@ -1,36 +1,47 @@
-import { FastifyInstance } from 'fastify';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import bcrypt from 'bcryptjs';
-import { getDb } from '../db/database';
+import { randomBytes, randomUUID } from 'crypto';
+import { getDb, type Db } from '../db/database';
 import { generateMockFromTemplate, parseUserSchema, extractFieldsFromSchema } from '../engine/mockGenerator';
-import { randomUUID } from 'crypto';
+import { forgetRoute } from '../engine/routeMatcher';
+import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
+import {
+  apiKeyBody,
+  changePasswordBody,
+  createEndpointBody,
+  createUserBody,
+  createWorkspaceBody,
+  loginBody,
+  logsQuery,
+  parseOr400,
+  schemaOnlyBody,
+  updateEndpointBody
+} from '../validation';
 
 const MAX_ENDPOINT_VERSIONS = 20;
+export const SESSION_COOKIE = 'mf_session';
+const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+const MAX_FAILED_LOGINS = 5;
+const LOCK_MINUTES = 15;
 
-// Grava o estado atual de um endpoint como uma nova versão no histórico e aplica a retenção
-async function snapshotEndpointVersion(db: any, endpoint: any, changedBy: string | null) {
-  const { version } = await db.get(
+// Hash fixo usado para gastar o mesmo tempo quando o e-mail não existe (evita descobrir e-mails pelo tempo de resposta).
+const DUMMY_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
+
+const toJsonText = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value ?? {}, null, 2));
+
+async function snapshotEndpointVersion(db: Db, endpoint: any, changedBy: string | null) {
+  const { version } = (await db.get<{ version: number }>(
     'SELECT COALESCE(MAX(version), 0) + 1 as version FROM endpoint_versions WHERE endpointId = ?',
     [endpoint.id]
-  );
+  ))!;
 
   await db.run(`
-    INSERT INTO endpoint_versions (id, endpointId, version, name, path, method, mode, statusCode, delayMs, errorRate, schema, staticResponse, fieldOverrides, changedBy)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO endpoint_versions (id, endpointId, version, name, path, method, mode, statusCode, delayMs, errorRate, schema, staticResponse, fieldOverrides, responseHeaders, changedBy)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `, [
-    randomUUID(),
-    endpoint.id,
-    version,
-    endpoint.name,
-    endpoint.path,
-    endpoint.method,
-    endpoint.mode,
-    endpoint.statusCode,
-    endpoint.delayMs,
-    endpoint.errorRate,
-    endpoint.schema,
-    endpoint.staticResponse,
-    endpoint.fieldOverrides,
-    changedBy
+    randomUUID(), endpoint.id, version, endpoint.name, endpoint.path, endpoint.method, endpoint.mode,
+    endpoint.statusCode, endpoint.delayMs, endpoint.errorRate, endpoint.schema, endpoint.staticResponse,
+    endpoint.fieldOverrides, endpoint.responseHeaders, changedBy
   ]);
 
   await db.run(`
@@ -41,535 +52,440 @@ async function snapshotEndpointVersion(db: any, endpoint: any, changedBy: string
   `, [endpoint.id, endpoint.id, MAX_ENDPOINT_VERSIONS]);
 }
 
-export async function adminRoutes(fastify: FastifyInstance) {
-  // 🔑 1. Autenticação & Gestão de Perfil
-  fastify.post('/_admin/auth/login', async (request, reply) => {
+async function workspacesOf(db: Db, userId: string) {
+  return db.all(`
+    SELECT w.*, wm.role as memberRole
+    FROM workspaces w
+    JOIN workspace_members wm ON w.id = wm.workspaceId
+    WHERE wm.userId = ?
+    ORDER BY w.createdAt ASC
+  `, [userId]);
+}
+
+function isSecureRequest(request: FastifyRequest, forceSecure: boolean) {
+  return forceSecure || request.protocol === 'https';
+}
+
+const normalizePath = (p: string) => (p.startsWith('/') ? p : `/${p}`);
+
+export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure: boolean }) {
+  const auth = { preHandler: [fastify.authenticate] };
+  const requireAdmin = (request: FastifyRequest, reply: FastifyReply) => {
+    if (request.user.role !== 'admin') {
+      reply.status(403).send({ error: 'Acesso negado. Requer perfil de Administrador.' });
+      return false;
+    }
+    return true;
+  };
+
+  fastify.get('/_admin/health', async () => ({ status: 'ok' }));
+
+  // ---------- 1. Autenticação ----------
+  fastify.post('/_admin/auth/login', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+  }, async (request, reply) => {
+    const body = parseOr400(loginBody, request.body, reply);
+    if (!body) return;
     const db = await getDb();
-    const { email, password } = request.body as any;
 
-    if (!email || !password) {
-      return reply.status(400).send({ error: 'E-mail e senha são obrigatórios.' });
-    }
-
-    const user = await db.get('SELECT * FROM users WHERE email = ?', [email.trim().toLowerCase()]);
+    const user = await db.get('SELECT * FROM users WHERE email = ?', [body.email]);
     if (!user) {
+      await bcrypt.compare(body.password, DUMMY_HASH);
       return reply.status(401).send({ error: 'Credenciais inválidas.' });
     }
 
-    const isValidPassword = await bcrypt.compare(password, user.password);
-    if (!isValidPassword) {
+    if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) {
+      const minutes = Math.ceil((new Date(user.lockedUntil).getTime() - Date.now()) / 60_000);
+      return reply.status(429).send({ error: `Muitas tentativas de login. Conta bloqueada por mais ${minutes} min.` });
+    }
+
+    if (!(await bcrypt.compare(body.password, user.password))) {
+      const attempts = (user.failedLoginAttempts || 0) + 1;
+      if (attempts >= MAX_FAILED_LOGINS) {
+        const until = new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString();
+        await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = ? WHERE id = ?', [until, user.id]);
+        return reply.status(429).send({ error: `Muitas tentativas de login. Conta bloqueada por ${LOCK_MINUTES} min.` });
+      }
+      await db.run('UPDATE users SET failedLoginAttempts = ? WHERE id = ?', [attempts, user.id]);
       return reply.status(401).send({ error: 'Credenciais inválidas.' });
     }
 
-    const workspaces = await db.all(`
-      SELECT w.*, wm.role as memberRole
-      FROM workspaces w
-      JOIN workspace_members wm ON w.id = wm.workspaceId
-      WHERE wm.userId = ?
-      ORDER BY w.createdAt ASC
-    `, [user.id]);
+    await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
 
-    const token = (fastify as any).jwt.sign({
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role
-    }, { expiresIn: '7d' });
+    const token = fastify.jwt.sign({ id: user.id, email: user.email, name: user.name, role: user.role }, { expiresIn: '7d' });
+    reply.setCookie(SESSION_COOKIE, token, {
+      path: '/_admin',
+      httpOnly: true,
+      sameSite: 'strict',
+      secure: isSecureRequest(request, opts.cookieSecure),
+      maxAge: SESSION_MAX_AGE_SECONDS
+    });
 
     return reply.send({
-      token,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role
-      },
-      workspaces
+      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+      workspaces: await workspacesOf(db, user.id)
     });
   });
 
-  fastify.get('/_admin/auth/me', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
-    const db = await getDb();
-    const user = await db.get('SELECT id, name, email, role, createdAt FROM users WHERE id = ?', [request.user.id]);
-    if (!user) return reply.status(404).send({ error: 'Usuário não encontrado.' });
-
-    const workspaces = await db.all(`
-      SELECT w.*, wm.role as memberRole
-      FROM workspaces w
-      JOIN workspace_members wm ON w.id = wm.workspaceId
-      WHERE wm.userId = ?
-      ORDER BY w.createdAt ASC
-    `, [user.id]);
-
-    return reply.send({ user, workspaces });
+  fastify.post('/_admin/auth/logout', async (request, reply) => {
+    reply.clearCookie(SESSION_COOKIE, { path: '/_admin', httpOnly: true, sameSite: 'strict', secure: isSecureRequest(request, opts.cookieSecure) });
+    return reply.send({ success: true });
   });
 
-  fastify.post('/_admin/auth/change-password', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.get('/_admin/auth/me', auth, async (request, reply) => {
     const db = await getDb();
-    const { currentPassword, newPassword } = request.body as any;
+    const user = await db.get('SELECT id, name, email, role, createdAt FROM users WHERE id = ?', [request.user.id]);
+    if (!user) return reply.status(401).send({ error: 'Sessão inválida.' });
+    return reply.send({ user, workspaces: await workspacesOf(db, user.id) });
+  });
 
-    if (!currentPassword || !newPassword || newPassword.length < 6) {
-      return reply.status(400).send({ error: 'A nova senha deve possuir no mínimo 6 caracteres.' });
-    }
+  fastify.post('/_admin/auth/change-password', auth, async (request, reply) => {
+    const body = parseOr400(changePasswordBody, request.body, reply);
+    if (!body) return;
+    const db = await getDb();
 
     const user = await db.get('SELECT * FROM users WHERE id = ?', [request.user.id]);
-    const isValid = await bcrypt.compare(currentPassword, user.password);
-    if (!isValid) {
+    if (!user || !(await bcrypt.compare(body.currentPassword, user.password))) {
       return reply.status(400).send({ error: 'Senha atual incorreta.' });
     }
 
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await db.run('UPDATE users SET password = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [hashedPassword, request.user.id]);
-
+    await db.run('UPDATE users SET password = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [await bcrypt.hash(body.newPassword, 10), user.id]);
     return reply.send({ success: true, message: 'Senha alterada com sucesso.' });
   });
 
-  // 👥 2. Gestão de Usuários (Apenas Admin)
-  fastify.get('/_admin/users', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  // ---------- 2. Usuários (apenas admin) ----------
+  fastify.get('/_admin/users', auth, async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
     const db = await getDb();
-    if (request.user.role !== 'admin') {
-      return reply.status(403).send({ error: 'Acesso negado. Requer perfil de Administrador.' });
-    }
-
-    const users = await db.all('SELECT id, name, email, role, createdAt FROM users ORDER BY createdAt DESC');
-    return users;
+    return db.all('SELECT id, name, email, role, createdAt FROM users ORDER BY createdAt DESC');
   });
 
-  fastify.post('/_admin/users', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.post('/_admin/users', auth, async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
+    const body = parseOr400(createUserBody, request.body, reply);
+    if (!body) return;
     const db = await getDb();
-    if (request.user.role !== 'admin') {
-      return reply.status(403).send({ error: 'Acesso negado. Requer perfil de Administrador.' });
-    }
 
-    const { name, email, password, role = 'user' } = request.body as any;
-    if (!name || !email || !password) {
-      return reply.status(400).send({ error: 'Nome, e-mail e senha são obrigatórios.' });
-    }
-
-    const existing = await db.get('SELECT id FROM users WHERE email = ?', [email.trim().toLowerCase()]);
-    if (existing) {
+    if (await db.get('SELECT id FROM users WHERE email = ?', [body.email])) {
       return reply.status(400).send({ error: 'Já existe um usuário cadastrado com este e-mail.' });
     }
 
     const userId = randomUUID();
-    const hashedPassword = await bcrypt.hash(password, 10);
-    await db.run(`
-      INSERT INTO users (id, name, email, password, role)
-      VALUES (?, ?, ?, ?, ?)
-    `, [userId, name, email.trim().toLowerCase(), hashedPassword, role]);
+    await db.run('INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)', [
+      userId, body.name, body.email, await bcrypt.hash(body.password, 10), body.role
+    ]);
 
     const defaultWs = await db.get('SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1');
     if (defaultWs) {
-      await db.run(`
-        INSERT OR IGNORE INTO workspace_members (id, workspaceId, userId, role)
-        VALUES (?, ?, ?, ?)
-      `, [randomUUID(), defaultWs.id, userId, 'member']);
+      await db.run('INSERT OR IGNORE INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [
+        randomUUID(), defaultWs.id, userId, 'member'
+      ]);
     }
 
-    const created = await db.get('SELECT id, name, email, role, createdAt FROM users WHERE id = ?', [userId]);
-    return reply.status(201).send(created);
+    return reply.status(201).send(await db.get('SELECT id, name, email, role, createdAt FROM users WHERE id = ?', [userId]));
   });
 
-  fastify.delete('/_admin/users/:id', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
-    const db = await getDb();
-    if (request.user.role !== 'admin') {
-      return reply.status(403).send({ error: 'Acesso negado. Requer perfil de Administrador.' });
-    }
-
-    const { id } = request.params as any;
+  fastify.delete('/_admin/users/:id', auth, async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
+    const { id } = request.params as { id: string };
     if (id === request.user.id) {
       return reply.status(400).send({ error: 'Não é possível remover o próprio usuário conectado.' });
     }
-
+    const db = await getDb();
+    await db.run('DELETE FROM workspace_members WHERE userId = ?', [id]);
     await db.run('DELETE FROM users WHERE id = ?', [id]);
     return reply.send({ success: true, message: 'Usuário removido.' });
   });
 
-  // 🏢 3. Gestão de Workspaces
-  fastify.get('/_admin/workspaces', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  // ---------- 3. Workspaces ----------
+  fastify.get('/_admin/workspaces', auth, async (request) => {
     const db = await getDb();
-    const workspaces = await db.all(`
-      SELECT w.*, wm.role as memberRole
-      FROM workspaces w
-      JOIN workspace_members wm ON w.id = wm.workspaceId
-      WHERE wm.userId = ?
-      ORDER BY w.createdAt ASC
-    `, [request.user.id]);
-    return workspaces;
+    return workspacesOf(db, request.user.id);
   });
 
-  fastify.post('/_admin/workspaces', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.post('/_admin/workspaces', auth, async (request, reply) => {
+    const body = parseOr400(createWorkspaceBody, request.body, reply);
+    if (!body) return;
     const db = await getDb();
-    const { name, description } = request.body as any;
-    if (!name) return reply.status(400).send({ error: 'O nome do workspace é obrigatório.' });
 
     const wsId = randomUUID();
-    await db.run(`
-      INSERT INTO workspaces (id, name, description, ownerId)
-      VALUES (?, ?, ?, ?)
-    `, [wsId, name, description || '', request.user.id]);
+    await db.run('INSERT INTO workspaces (id, name, description, ownerId) VALUES (?, ?, ?, ?)', [wsId, body.name, body.description, request.user.id]);
+    await db.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [randomUUID(), wsId, request.user.id, 'owner']);
 
-    await db.run(`
-      INSERT INTO workspace_members (id, workspaceId, userId, role)
-      VALUES (?, ?, ?, ?)
-    `, [randomUUID(), wsId, request.user.id, 'owner']);
-
-    const created = await db.get('SELECT * FROM workspaces WHERE id = ?', [wsId]);
-    return reply.status(201).send(created);
+    return reply.status(201).send(await db.get('SELECT * FROM workspaces WHERE id = ?', [wsId]));
   });
 
-  fastify.delete('/_admin/workspaces/:id', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.delete('/_admin/workspaces/:id', auth, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!(await requireWorkspaceAccess(request, reply, id, { ownerOnly: true, message: 'Acesso negado. Apenas o dono do workspace ou um Admin podem excluí-lo.' }))) return;
     const db = await getDb();
-    const { id } = request.params as any;
 
-    const membership = await db.get('SELECT role FROM workspace_members WHERE workspaceId = ? AND userId = ?', [id, request.user.id]);
-    if (!membership || (membership.role !== 'owner' && request.user.role !== 'admin')) {
-      return reply.status(403).send({ error: 'Acesso negado. Apenas o dono do workspace ou um Admin podem excluí-lo.' });
-    }
-
-    const defaultWsCount = await db.get('SELECT COUNT(*) as count FROM workspaces');
-    if (defaultWsCount && defaultWsCount.count <= 1) {
+    const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM workspaces'))!;
+    if (count <= 1) {
       return reply.status(400).send({ error: 'Não é possível excluir o único workspace restante no sistema.' });
     }
 
+    const endpointIds = (await db.all<{ id: string }>('SELECT id FROM endpoints WHERE workspaceId = ?', [id])).map((e) => e.id);
+    for (const epId of endpointIds) {
+      await db.run('DELETE FROM records WHERE endpointId = ?', [epId]);
+      await db.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [epId]);
+      await db.run('DELETE FROM request_logs WHERE endpointId = ?', [epId]);
+      forgetRoute(epId);
+    }
+    await db.run('DELETE FROM endpoints WHERE workspaceId = ?', [id]);
+    await db.run('DELETE FROM workspace_members WHERE workspaceId = ?', [id]);
     await db.run('DELETE FROM workspaces WHERE id = ?', [id]);
     return reply.send({ success: true, message: 'Workspace excluído com sucesso.' });
   });
 
-  fastify.post('/_admin/workspaces/:id/apikey', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.post('/_admin/workspaces/:id/apikey', auth, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const body = parseOr400(apiKeyBody, request.body, reply);
+    if (!body) return;
+    if (!(await requireWorkspaceAccess(request, reply, id, { ownerOnly: true, message: 'Acesso negado.' }))) return;
     const db = await getDb();
-    const { id } = request.params as any;
-    const { action } = request.body as any; // 'generate' or 'revoke'
 
-    const membership = await db.get('SELECT role FROM workspace_members WHERE workspaceId = ? AND userId = ?', [id, request.user.id]);
-    if (!membership || (membership.role !== 'owner' && request.user.role !== 'admin')) {
-      return reply.status(403).send({ error: 'Acesso negado.' });
-    }
-
-    if (action === 'revoke') {
+    if (body.action === 'revoke') {
       await db.run('UPDATE workspaces SET apiKey = NULL WHERE id = ?', [id]);
       return reply.send({ success: true, apiKey: null });
-    } else {
-      const newApiKey = 'mf_wk_' + randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '').substring(0, 16);
-      await db.run('UPDATE workspaces SET apiKey = ? WHERE id = ?', [newApiKey, id]);
-      return reply.send({ success: true, apiKey: newApiKey });
     }
+    const newApiKey = 'mf_wk_' + randomBytes(24).toString('hex');
+    await db.run('UPDATE workspaces SET apiKey = ? WHERE id = ?', [newApiKey, id]);
+    return reply.send({ success: true, apiKey: newApiKey });
   });
 
-  // Listar todos os endpoints de um workspace
-  fastify.get('/_admin/endpoints', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
-    const db = await getDb();
-    const { workspaceId } = request.query as any;
+  // ---------- 4. Endpoints ----------
+  fastify.get('/_admin/endpoints', auth, async (request, reply) => {
+    const { workspaceId } = request.query as { workspaceId?: string };
     if (!workspaceId) return reply.status(400).send({ error: 'workspaceId é obrigatório' });
-    
-    // Validate if user has access to this workspace
-    const membership = await db.get('SELECT role FROM workspace_members WHERE workspaceId = ? AND userId = ?', [workspaceId, request.user.id]);
-    if (!membership && request.user.role !== 'admin') {
-      return reply.status(403).send({ error: 'Acesso negado a este workspace.' });
-    }
-
-    const endpoints = await db.all('SELECT * FROM endpoints WHERE workspaceId = ? ORDER BY createdAt DESC', [workspaceId]);
-    return endpoints;
+    if (!(await requireWorkspaceAccess(request, reply, workspaceId))) return;
+    const db = await getDb();
+    return db.all('SELECT * FROM endpoints WHERE workspaceId = ? ORDER BY createdAt DESC', [workspaceId]);
   });
 
-  // Buscar 1 endpoint por ID
-  fastify.get('/_admin/endpoints/:id', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
-    const db = await getDb();
-    const { id } = request.params as any;
-    const ep = await db.get('SELECT * FROM endpoints WHERE id = ?', [id]);
-    if (!ep) return reply.status(404).send({ error: 'Endpoint not found' });
-    return ep;
+  fastify.get('/_admin/endpoints/:id', auth, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const endpoint = await loadEndpointWithAccess(request, reply, id);
+    if (!endpoint) return;
+    return endpoint;
   });
 
-  // Criar novo endpoint mockado
-  fastify.post('/_admin/endpoints', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.post('/_admin/endpoints', auth, async (request, reply) => {
+    const body = parseOr400(createEndpointBody, request.body, reply);
+    if (!body) return;
+    if (!(await requireWorkspaceAccess(request, reply, body.workspaceId))) return;
     const db = await getDb();
-    const body = request.body as any;
+
     const id = randomUUID();
-    const {
-      name,
-      path,
-      method = 'GET',
-      mode = 'dynamic',
-      statusCode = 200,
-      delayMs = 0,
-      errorRate = 0,
-      schema,
-      staticResponse = '',
-      fieldOverrides = {},
-      workspaceId
-    } = body;
-
-    if (!name || !path || !schema || !workspaceId) {
-      return reply.status(400).send({ error: 'Os campos name, path, schema e workspaceId são obrigatórios.' });
-    }
-
-    const membership = await db.get('SELECT role FROM workspace_members WHERE workspaceId = ? AND userId = ?', [workspaceId, request.user.id]);
-    if (!membership && request.user.role !== 'admin') {
-      return reply.status(403).send({ error: 'Acesso negado a este workspace.' });
-    }
-
-    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-    const schemaString = typeof schema === 'string' ? schema : JSON.stringify(schema, null, 2);
-    const overridesString = typeof fieldOverrides === 'string' ? fieldOverrides : JSON.stringify(fieldOverrides);
-
     await db.run(`
-      INSERT INTO endpoints (id, name, path, method, mode, statusCode, delayMs, errorRate, schema, staticResponse, fieldOverrides, workspaceId)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO endpoints (id, name, path, method, mode, statusCode, delayMs, errorRate, schema, staticResponse, fieldOverrides, responseHeaders, workspaceId)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
-      id,
-      name,
-      normalizedPath,
-      method.toUpperCase(),
-      mode,
-      Number(statusCode),
-      Number(delayMs),
-      Number(errorRate),
-      schemaString,
-      typeof staticResponse === 'string' ? staticResponse : JSON.stringify(staticResponse),
-      overridesString,
-      workspaceId
+      id, body.name, normalizePath(body.path), body.method, body.mode, body.statusCode, body.delayMs, body.errorRate,
+      toJsonText(body.schema),
+      body.staticResponse == null ? '' : toJsonText(body.staticResponse),
+      body.fieldOverrides == null ? '{}' : toJsonText(body.fieldOverrides),
+      body.responseHeaders == null ? '{}' : JSON.stringify(body.responseHeaders),
+      body.workspaceId
     ]);
 
-    const created = await db.get('SELECT * FROM endpoints WHERE id = ?', [id]);
-    return reply.status(201).send(created);
+    return reply.status(201).send(await db.get('SELECT * FROM endpoints WHERE id = ?', [id]));
   });
 
-  // Atualizar endpoint
-  fastify.put('/_admin/endpoints/:id', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
-    const db = await getDb();
-    const { id } = request.params as any;
-    const body = request.body as any;
+  fastify.put('/_admin/endpoints/:id', auth, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const existing = await loadEndpointWithAccess(request, reply, id);
+    if (!existing) return;
+    const body = parseOr400(updateEndpointBody, request.body, reply);
+    if (!body) return;
 
-    const existing = await db.get('SELECT * FROM endpoints WHERE id = ?', [id]);
-    if (!existing) return reply.status(404).send({ error: 'Endpoint não encontrado.' });
-
-    const {
-      name = existing.name,
-      path = existing.path,
-      method = existing.method,
-      mode = existing.mode,
-      statusCode = existing.statusCode,
-      delayMs = existing.delayMs,
-      errorRate = existing.errorRate,
-      schema = existing.schema,
-      staticResponse = existing.staticResponse,
-      fieldOverrides = existing.fieldOverrides,
-      workspaceId = existing.workspaceId
-    } = body;
-
-    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-    const schemaString = typeof schema === 'string' ? schema : JSON.stringify(schema, null, 2);
-    const overridesString = typeof fieldOverrides === 'string' ? fieldOverrides : JSON.stringify(fieldOverrides);
-
-    // Validar permissão no novo workspace caso tenha mudado
+    const workspaceId = body.workspaceId ?? existing.workspaceId;
     if (workspaceId !== existing.workspaceId) {
-      const membership = await db.get('SELECT role FROM workspace_members WHERE workspaceId = ? AND userId = ?', [workspaceId, request.user.id]);
-      if (!membership && request.user.role !== 'admin') {
-        return reply.status(403).send({ error: 'Acesso negado ao novo workspace de destino.' });
-      }
+      if (!(await requireWorkspaceAccess(request, reply, workspaceId, { message: 'Acesso negado ao novo workspace de destino.' }))) return;
     }
 
-    // Guarda o estado anterior no histórico antes de sobrescrever
+    const db = await getDb();
     await snapshotEndpointVersion(db, existing, request.user.id);
 
     await db.run(`
       UPDATE endpoints
-      SET name = ?, path = ?, method = ?, mode = ?, statusCode = ?, delayMs = ?, errorRate = ?, schema = ?, staticResponse = ?, fieldOverrides = ?, workspaceId = ?, updatedAt = CURRENT_TIMESTAMP
+      SET name = ?, path = ?, method = ?, mode = ?, statusCode = ?, delayMs = ?, errorRate = ?, schema = ?,
+          staticResponse = ?, fieldOverrides = ?, responseHeaders = ?, workspaceId = ?, updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?
     `, [
-      name,
-      normalizedPath,
-      method.toUpperCase(),
-      mode,
-      Number(statusCode),
-      Number(delayMs),
-      Number(errorRate),
-      schemaString,
-      typeof staticResponse === 'string' ? staticResponse : JSON.stringify(staticResponse),
-      overridesString,
+      body.name ?? existing.name,
+      normalizePath(body.path ?? existing.path),
+      body.method ?? existing.method,
+      body.mode ?? existing.mode,
+      body.statusCode ?? existing.statusCode,
+      body.delayMs ?? existing.delayMs,
+      body.errorRate ?? existing.errorRate,
+      body.schema !== undefined ? toJsonText(body.schema) : existing.schema,
+      body.staticResponse !== undefined ? (body.staticResponse === null ? '' : toJsonText(body.staticResponse)) : existing.staticResponse,
+      body.fieldOverrides !== undefined ? (body.fieldOverrides === null ? '{}' : toJsonText(body.fieldOverrides)) : existing.fieldOverrides,
+      body.responseHeaders !== undefined ? JSON.stringify(body.responseHeaders ?? {}) : existing.responseHeaders,
       workspaceId,
       id
     ]);
+    forgetRoute(id);
 
-    const updated = await db.get('SELECT * FROM endpoints WHERE id = ?', [id]);
-    return reply.send(updated);
+    return reply.send(await db.get('SELECT * FROM endpoints WHERE id = ?', [id]));
   });
 
-  // Deletar endpoint
-  fastify.delete('/_admin/endpoints/:id', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.delete('/_admin/endpoints/:id', auth, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!(await loadEndpointWithAccess(request, reply, id))) return;
     const db = await getDb();
-    const { id } = request.params as any;
-    await db.run('DELETE FROM endpoints WHERE id = ?', [id]);
     await db.run('DELETE FROM records WHERE endpointId = ?', [id]);
+    await db.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [id]);
+    await db.run('DELETE FROM endpoints WHERE id = ?', [id]);
+    forgetRoute(id);
     return reply.send({ success: true, message: 'Endpoint removido.' });
   });
 
-  // Listar histórico de versões de um endpoint
-  fastify.get('/_admin/endpoints/:id/versions', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.get('/_admin/endpoints/:id/versions', auth, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!(await loadEndpointWithAccess(request, reply, id))) return;
     const db = await getDb();
-    const { id } = request.params as any;
-
-    const versions = await db.all(`
+    return db.all(`
       SELECT ev.id, ev.version, ev.changedAt, ev.changedBy, u.name as changedByName
       FROM endpoint_versions ev
       LEFT JOIN users u ON ev.changedBy = u.id
       WHERE ev.endpointId = ?
       ORDER BY ev.version DESC
     `, [id]);
-    return versions;
   });
 
-  // Buscar snapshot completo de uma versão específica
-  fastify.get('/_admin/endpoints/:id/versions/:versionId', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.get('/_admin/endpoints/:id/versions/:versionId', auth, async (request, reply) => {
+    const { id, versionId } = request.params as { id: string; versionId: string };
+    if (!(await loadEndpointWithAccess(request, reply, id))) return;
     const db = await getDb();
-    const { id, versionId } = request.params as any;
-
     const version = await db.get('SELECT * FROM endpoint_versions WHERE id = ? AND endpointId = ?', [versionId, id]);
     if (!version) return reply.status(404).send({ error: 'Versão não encontrada.' });
     return version;
   });
 
-  // Restaurar um endpoint para uma versão anterior
-  fastify.post('/_admin/endpoints/:id/versions/:versionId/restore', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.post('/_admin/endpoints/:id/versions/:versionId/restore', auth, async (request, reply) => {
+    const { id, versionId } = request.params as { id: string; versionId: string };
+    const existing = await loadEndpointWithAccess(request, reply, id);
+    if (!existing) return;
     const db = await getDb();
-    const { id, versionId } = request.params as any;
-
-    const existing = await db.get('SELECT * FROM endpoints WHERE id = ?', [id]);
-    if (!existing) return reply.status(404).send({ error: 'Endpoint não encontrado.' });
 
     const version = await db.get('SELECT * FROM endpoint_versions WHERE id = ? AND endpointId = ?', [versionId, id]);
     if (!version) return reply.status(404).send({ error: 'Versão não encontrada.' });
 
-    // Estado atual (pré-restore) também vira uma versão, para que o restore possa ser desfeito
+    // O estado atual também vira versão, para que o restore possa ser desfeito.
     await snapshotEndpointVersion(db, existing, request.user.id);
 
     await db.run(`
       UPDATE endpoints
-      SET name = ?, path = ?, method = ?, mode = ?, statusCode = ?, delayMs = ?, errorRate = ?, schema = ?, staticResponse = ?, fieldOverrides = ?, updatedAt = CURRENT_TIMESTAMP
+      SET name = ?, path = ?, method = ?, mode = ?, statusCode = ?, delayMs = ?, errorRate = ?, schema = ?,
+          staticResponse = ?, fieldOverrides = ?, responseHeaders = ?, updatedAt = CURRENT_TIMESTAMP
       WHERE id = ?
     `, [
-      version.name,
-      version.path,
-      version.method,
-      version.mode,
-      version.statusCode,
-      version.delayMs,
-      version.errorRate,
-      version.schema,
-      version.staticResponse,
-      version.fieldOverrides,
-      id
+      version.name, version.path, version.method, version.mode, version.statusCode, version.delayMs, version.errorRate,
+      version.schema, version.staticResponse, version.fieldOverrides, version.responseHeaders ?? existing.responseHeaders, id
     ]);
+    forgetRoute(id);
 
-    const updated = await db.get('SELECT * FROM endpoints WHERE id = ?', [id]);
-    return reply.send(updated);
+    return reply.send(await db.get('SELECT * FROM endpoints WHERE id = ?', [id]));
   });
 
-  // Extrair campos do Schema
-  fastify.post('/_admin/extract-fields', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
-    const { schema } = request.body as any;
-    if (!schema) return reply.status(400).send({ error: 'O campo schema é obrigatório.' });
-
-    const parsed = parseUserSchema(schema);
-    const fields = extractFieldsFromSchema(parsed);
-    return reply.send(fields);
-  });
-
-  // Resetar estado de um endpoint Stateful
-  fastify.post('/_admin/endpoints/:id/reset-state', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.post('/_admin/endpoints/:id/reset-state', auth, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    if (!(await loadEndpointWithAccess(request, reply, id))) return;
     const db = await getDb();
-    const { id } = request.params as any;
     await db.run('DELETE FROM records WHERE endpointId = ?', [id]);
     return reply.send({ success: true, message: 'Massa de dados persistida foi resetada com sucesso.' });
   });
 
-  // Preview dinâmico
-  fastify.post('/_admin/preview', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
-    const { schema, count = 1, fieldOverrides = {} } = request.body as any;
-    if (!schema) return reply.status(400).send({ error: 'O campo schema é obrigatório.' });
-
-    const parsed = parseUserSchema(schema);
-
-    if (Number(count) > 1) {
-      const items = Array.from({ length: Number(count) }, () => generateMockFromTemplate(parsed, fieldOverrides));
-      return reply.send(items);
-    }
-
-    const mock = generateMockFromTemplate(parsed, fieldOverrides);
-    return reply.send(mock);
+  // ---------- 5. Ferramentas do editor ----------
+  fastify.post('/_admin/extract-fields', auth, async (request, reply) => {
+    const body = parseOr400(schemaOnlyBody, request.body, reply);
+    if (!body) return;
+    return reply.send(extractFieldsFromSchema(parseUserSchema(body.schema)));
   });
 
-  // Stats
-  fastify.get('/_admin/stats', { preHandler: [(fastify as any).authenticate] }, async (request: any) => {
+  fastify.post('/_admin/preview', auth, async (request, reply) => {
+    const body = parseOr400(schemaOnlyBody, request.body, reply);
+    if (!body) return;
+    const parsed = parseUserSchema(body.schema);
+    const overrides = typeof body.fieldOverrides === 'string' ? parseUserSchema(body.fieldOverrides) : body.fieldOverrides ?? {};
+
+    if (body.count > 1) {
+      return reply.send(Array.from({ length: body.count }, () => generateMockFromTemplate(parsed, overrides)));
+    }
+    return reply.send(generateMockFromTemplate(parsed, overrides));
+  });
+
+  // ---------- 6. Telemetria ----------
+  fastify.get('/_admin/stats', auth, async (request, reply) => {
+    const { workspaceId } = request.query as { workspaceId?: string };
+    if (!workspaceId) return reply.status(400).send({ error: 'workspaceId é obrigatório' });
+    if (!(await requireWorkspaceAccess(request, reply, workspaceId))) return;
     const db = await getDb();
-    const { workspaceId } = request.query as any;
 
-    let baseEndpointFilter = '';
-    let params: any[] = [];
-    if (workspaceId) {
-      baseEndpointFilter = 'WHERE workspaceId = ?';
-      params.push(workspaceId);
-    }
-
-    const totalEndpoints = (await db.get(`SELECT COUNT(*) as count FROM endpoints ${baseEndpointFilter}`, params)).count;
-    
-    let joinLogs = '';
-    let logsWhere = '';
-    if (workspaceId) {
-      joinLogs = 'JOIN endpoints e ON request_logs.endpointId = e.id';
-      logsWhere = 'WHERE e.workspaceId = ?';
-    }
-
-    const totalRequests = (await db.get(`SELECT COUNT(*) as count FROM request_logs ${joinLogs} ${logsWhere}`, params)).count;
-    const simulatedErrors = (await db.get(`SELECT COUNT(*) as count FROM request_logs ${joinLogs} ${logsWhere ? logsWhere + ' AND ' : 'WHERE '} isSimulatedError = 1`, params)).count;
-    const avgObj = await db.get(`SELECT AVG(responseDelay) as avg FROM request_logs ${joinLogs} ${logsWhere}`, params);
-    const avgDelay = avgObj ? avgObj.avg : 0;
+    const totalEndpoints = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM endpoints WHERE workspaceId = ?', [workspaceId]))!.count;
+    const totals = (await db.get<{ total: number; errors: number; avgDelay: number | null }>(`
+      SELECT COUNT(*) as total, COALESCE(SUM(r.isSimulatedError), 0) as errors, AVG(r.responseDelay) as avgDelay
+      FROM request_logs r JOIN endpoints e ON r.endpointId = e.id
+      WHERE e.workspaceId = ?
+    `, [workspaceId]))!;
 
     return {
       totalEndpoints,
-      totalRequests,
-      simulatedErrors,
-      avgDelayMs: Math.round(avgDelay || 0)
+      totalRequests: totals.total,
+      simulatedErrors: totals.errors,
+      avgDelayMs: Math.round(totals.avgDelay || 0)
     };
   });
 
-  // Logs
-  fastify.get('/_admin/logs', { preHandler: [(fastify as any).authenticate] }, async (request: any, reply) => {
+  fastify.get('/_admin/logs', auth, async (request, reply) => {
+    const query = parseOr400(logsQuery, request.query, reply);
+    if (!query) return;
     const db = await getDb();
-    const { endpointId, workspaceId } = request.query as any;
 
-    if (endpointId) {
-      const logs = await db.all('SELECT * FROM request_logs WHERE endpointId = ? ORDER BY timestamp DESC LIMIT 50', [endpointId]);
-      return logs;
+    let where: string;
+    let params: unknown[];
+    if (query.endpointId) {
+      if (!(await loadEndpointWithAccess(request, reply, query.endpointId))) return;
+      where = 'WHERE r.endpointId = ?';
+      params = [query.endpointId];
+    } else if (query.workspaceId) {
+      if (!(await requireWorkspaceAccess(request, reply, query.workspaceId))) return;
+      where = 'WHERE e.workspaceId = ?';
+      params = [query.workspaceId];
+    } else {
+      return reply.status(400).send({ error: 'Informe endpointId ou workspaceId.' });
     }
 
-    if (workspaceId) {
-       // Filter logs for this workspace only
-       const logs = await db.all(`
-         SELECT r.* FROM request_logs r
-         JOIN endpoints e ON r.endpointId = e.id
-         WHERE e.workspaceId = ?
-         ORDER BY timestamp DESC LIMIT 50
-       `, [workspaceId]);
-       return logs;
-    }
-
-    const logs = await db.all('SELECT * FROM request_logs ORDER BY timestamp DESC LIMIT 50');
+    const { total } = (await db.get<{ total: number }>(
+      `SELECT COUNT(*) as total FROM request_logs r JOIN endpoints e ON r.endpointId = e.id ${where}`, params
+    ))!;
+    const logs = await db.all(
+      `SELECT r.* FROM request_logs r JOIN endpoints e ON r.endpointId = e.id ${where} ORDER BY r.timestamp DESC LIMIT ? OFFSET ?`,
+      [...params, query.limit, query.offset]
+    );
+    reply.header('X-Total-Count', String(total));
     return logs;
   });
 
-  // Limpar Logs
-  fastify.delete('/_admin/logs', { preHandler: [(fastify as any).authenticate] }, async (request, reply) => {
+  fastify.delete('/_admin/logs', auth, async (request, reply) => {
+    const { endpointId, workspaceId } = request.query as { endpointId?: string; workspaceId?: string };
     const db = await getDb();
-    const { endpointId } = request.query as any;
 
     if (endpointId) {
+      if (!(await loadEndpointWithAccess(request, reply, endpointId))) return;
       await db.run('DELETE FROM request_logs WHERE endpointId = ?', [endpointId]);
       return reply.send({ success: true, message: 'Logs do endpoint limpos com sucesso.' });
     }
 
-    await db.run('DELETE FROM request_logs');
-    return reply.send({ success: true, message: 'Todos os logs de telemetria foram limpos.' });
+    if (workspaceId) {
+      if (!(await requireWorkspaceAccess(request, reply, workspaceId))) return;
+      await db.run('DELETE FROM request_logs WHERE endpointId IN (SELECT id FROM endpoints WHERE workspaceId = ?)', [workspaceId]);
+      return reply.send({ success: true, message: 'Logs do workspace limpos com sucesso.' });
+    }
+
+    return reply.status(400).send({ error: 'Informe endpointId ou workspaceId.' });
   });
 }

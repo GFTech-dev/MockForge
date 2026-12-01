@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { X, Users, Key, Building, Plus, Trash2, Shield } from 'lucide-react';
+import { X, Users, Key, Building, Plus, Trash2, Shield, Eye, EyeOff } from 'lucide-react';
 
-export function Settings({ user, token, onClose, apiFetch, showNotification, setConfirmDialog, onWorkspacesChange }) {
+const maskKey = (key: string) => (key.length > 12 ? `${key.slice(0, 8)}${'•'.repeat(24)}${key.slice(-4)}` : '•'.repeat(key.length));
+
+export function Settings({ user, onClose, apiFetch, showNotification, setConfirmDialog, onWorkspacesChange }) {
   const [activeTab, setActiveTab] = useState('profile');
   const [workspaces, setWorkspaces] = useState([]);
   const [users, setUsers] = useState([]);
@@ -9,6 +11,8 @@ export function Settings({ user, token, onClose, apiFetch, showNotification, set
   // Profile
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
 
   // Workspace
   const [wsName, setWsName] = useState('');
@@ -64,6 +68,10 @@ export function Settings({ user, token, onClose, apiFetch, showNotification, set
 
   const handlePasswordChange = async (e) => {
     e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      showNotification('A confirmação não confere com a nova senha.', 'error');
+      return;
+    }
     try {
       const res = await apiFetch('/_admin/auth/change-password', {
         method: 'POST',
@@ -74,6 +82,7 @@ export function Settings({ user, token, onClose, apiFetch, showNotification, set
         showNotification('Senha alterada com sucesso!', 'success');
         setCurrentPassword('');
         setNewPassword('');
+        setConfirmPassword('');
       } else {
         const d = await res.json();
         showNotification(`Erro: ${d.error}`, 'error');
@@ -229,7 +238,7 @@ export function Settings({ user, token, onClose, apiFetch, showNotification, set
             <Shield size={20} style={{ color: 'var(--primary)' }}/>
             Configurações de Acesso
           </h2>
-          <button className="btn-icon" onClick={onClose}>
+          <button className="btn-icon" onClick={onClose} aria-label="Fechar configurações" title="Fechar">
             <X size={18} />
           </button>
         </div>
@@ -263,7 +272,14 @@ export function Settings({ user, token, onClose, apiFetch, showNotification, set
                     </div>
                     <div className="form-group">
                       <label>Nova Senha</label>
-                      <input id="new-password" name="newPassword" className="form-control" type="password" placeholder="Nova senha (min. 6 caracteres)" required value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+                      <input id="new-password" name="newPassword" className="form-control" type="password" autoComplete="new-password" placeholder="Nova senha (min. 6 caracteres)" required minLength={6} value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+                    </div>
+                    <div className="form-group">
+                      <label>Confirmar Nova Senha</label>
+                      <input id="confirm-password" name="confirmPassword" className="form-control" type="password" autoComplete="new-password" placeholder="Repita a nova senha" required minLength={6} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} />
+                      {confirmPassword && newPassword !== confirmPassword && (
+                        <span style={{ fontSize: '0.75rem', color: 'var(--method-delete)' }}>As senhas não conferem.</span>
+                      )}
                     </div>
                   </div>
                   <button type="submit" className="btn-primary" style={{ marginTop: '0.5rem', width: 'fit-content' }}>Atualizar Senha</button>
@@ -321,7 +337,10 @@ export function Settings({ user, token, onClose, apiFetch, showNotification, set
                         {selectedWs.apiKey ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                              <input type="text" readOnly value={selectedWs.apiKey} className="form-control" style={{ flex: 1, fontFamily: 'monospace', color: 'var(--primary)' }} />
+                              <input type="text" readOnly aria-label="Chave de API do workspace" value={showApiKey ? selectedWs.apiKey : maskKey(selectedWs.apiKey)} className="form-control" style={{ flex: 1, fontFamily: 'monospace', color: 'var(--primary)' }} />
+                              <button type="button" onClick={() => setShowApiKey(!showApiKey)} className="btn-icon" aria-label={showApiKey ? 'Ocultar chave' : 'Mostrar chave'} title={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}>
+                                {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
+                              </button>
                               <button onClick={() => { navigator.clipboard.writeText(selectedWs.apiKey); showNotification('Chave copiada!', 'success'); }} className="btn-primary">Copiar</button>
                             </div>
                             <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
