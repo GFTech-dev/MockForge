@@ -65,14 +65,19 @@ flowchart TD
 ```bash
 docker run -d \
   -p 3001:3001 \
+  -e ADMIN_PASSWORD='defina-una-contrasena-fuerte' \
   -v $(pwd)/data:/app/data \
   --name mockforge \
-  devfurtado/mockforge:multi-tenant
+  devfurtado/mockforge:latest
 ```
 
-> 🔑 **Credenciales Predeterminadas de Administración:**
+> 🔑 **Primer acceso:**
 > - **Correo:** `admin@mockforge.com`
-> - **Contraseña:** `admin123` *(El administrador puede cambiar la contraseña y crear nuevos usuarios)*
+> - **Contraseña:** el valor de `ADMIN_PASSWORD` (mínimo 8 caracteres). Si no se define, MockForge genera una contraseña aleatoria y la muestra **una sola vez** en el log del contenedor (`docker logs mockforge`). No existe contraseña predeterminada.
+>
+> Otras variables: `JWT_SECRET` (secreto de sesión; si falta, se genera y guarda en `data/.jwt-secret`), `ALLOWED_ORIGIN` (orígenes permitidos para `/_admin`), `COOKIE_SECURE=true` (detrás de HTTPS), `TRUST_PROXY=true` (detrás de proxy inverso).
+>
+> El contenedor se ejecuta con el usuario sin privilegios `node` (uid 1000). Si `./data` pertenece a otro usuario: `sudo chown -R 1000:1000 ./data`.
 
 #### 🚀 Etiqueta Legada sin Autenticación:
 ```bash
@@ -85,15 +90,15 @@ docker run -d \
 
 #### En Portainer / Docker Compose Stack:
 ```yaml
-version: '3.8'
-
 services:
   mockforge:
-    image: devfurtado/mockforge:multi-tenant
+    image: devfurtado/mockforge:latest
     container_name: mockforge
     restart: unless-stopped
     ports:
       - "3001:3001"
+    environment:
+      - ADMIN_PASSWORD=defina-una-contrasena-fuerte
     volumes:
       - ./data:/app/data
 ```
