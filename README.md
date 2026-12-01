@@ -14,6 +14,19 @@ It takes any class or documentation contract structure (JSON / OpenAPI / Schemas
 
 ---
 
+## 📸 Screenshots
+
+Admin panel running locally with the three sample mocks.
+
+| | |
+|---|---|
+| ![Login](docs/prints/01-login.png) **Login** | ![Mock settings: path, method, mode (stateful SQLite or dynamic Faker), status, latency and chaos](docs/prints/02-configuracoes.png) **Mock settings: path, method, mode (stateful SQLite or dynamic Faker), status, latency and chaos** |
+| ![JSON model and schema used to generate the data](docs/prints/03-modelo-json.png) **JSON model and schema used to generate the data** | ![Field typing and generator overrides](docs/prints/04-overrides.png) **Field typing and generator overrides** |
+| ![Playground: send a request and inspect headers and the generated body](docs/prints/08-playground-faker.png) **Playground: send a request and inspect headers and the generated body** | ![Request telemetry and logs](docs/prints/06-logs.png) **Request telemetry and logs** |
+| ![Version history of each mock](docs/prints/07-versoes.png) **Version history of each mock** | ![Account and access settings (profile, workspaces and users)](docs/prints/09-ajustes.png) **Account and access settings (profile, workspaces and users)** |
+
+---
+
 ## 🏗️ Architecture
 
 ```mermaid
