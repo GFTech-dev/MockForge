@@ -51,6 +51,8 @@ graph LR
   - **💾 Stateful SQLite**: Simulates real database behaviour (`POST` inserts into SQLite, `GET` queries inserted items, `PUT/DELETE` update and remove).
   - **📌 Static**: Returns a custom fixed JSON payload.
 
+- **📦 Import / Export**: Export a workspace's mocks to JSON and import them into another MockForge instance (buttons next to "Novo Mock").
+
 - **⚡ Chaos Engineering & Latency Simulation**:
   - **Artificial Latency**: Configurable delay from `0ms` to `5000ms`.
   - **Error Rate Simulation**: Configurable percentage (`0%` to `100%`) of simulated `500 Internal Server Error` responses.

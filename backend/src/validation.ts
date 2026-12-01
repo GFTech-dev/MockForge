@@ -124,6 +124,21 @@ export const createEndpointBody = z.object({
 
 export const updateEndpointBody = z.object(endpointFields).partial();
 
+// --- Exportação / importação de workspace (#27) ---
+
+export const EXPORT_FORMAT = 'mockforge-workspace';
+export const EXPORT_VERSION = 1;
+
+/** Um endpoint no arquivo exportado: os mesmos campos da criação, sem id nem workspace. */
+export const importEndpoint = createEndpointBody.omit({ workspaceId: true });
+
+export const importBody = z.object({
+  format: z.literal(EXPORT_FORMAT, { message: 'Arquivo não reconhecido: use um JSON exportado pelo MockForge.' }),
+  version: z.coerce.number().int().min(1).max(EXPORT_VERSION, { message: 'Este arquivo foi gerado por uma versão mais nova do MockForge.' }),
+  endpoints: z.array(importEndpoint).min(1, 'O arquivo não contém endpoints.').max(1000, 'Máximo de 1000 endpoints por importação.'),
+  onConflict: z.enum(['skip', 'replace', 'duplicate']).default('skip')
+});
+
 export const schemaOnlyBody = z.object({
   schema: jsonText(500_000),
   count: z.coerce.number().int().min(1).max(100).optional().default(1),
