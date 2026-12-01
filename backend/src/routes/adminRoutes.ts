@@ -11,6 +11,9 @@ import {
   createEndpointBody,
   createUserBody,
   createWorkspaceBody,
+  EXPORT_FORMAT,
+  EXPORT_VERSION,
+  importBody,
   loginBody,
   logsQuery,
   parseOr400,
@@ -122,7 +125,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     });
 
     return reply.send({
-      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+      user: { id: user.id, name: user.name, email: user.email, role: user.role, createdAt: user.createdAt },
       workspaces: await workspacesOf(db, user.id)
     });
   });
@@ -341,6 +344,96 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     await db.run('DELETE FROM endpoints WHERE id = ?', [id]);
     forgetRoute(id);
     return reply.send({ success: true, message: 'Endpoint removido.' });
+  });
+
+  // ---------- 4b. Exportar / importar os mocks de um workspace (#27) ----------
+  const EXPORTED_FIELDS = ['name', 'path', 'method', 'mode', 'statusCode', 'delayMs', 'errorRate', 'schema', 'staticResponse', 'fieldOverrides', 'responseHeaders'] as const;
+
+  fastify.get('/_admin/workspaces/:wsId/export', auth, async (request, reply) => {
+    const { wsId } = request.params as { wsId: string };
+    const db = await getDb();
+    const workspace = await db.get<{ name: string; description: string | null }>('SELECT name, description FROM workspaces WHERE id = ?', [wsId]);
+    if (!workspace) return reply.status(404).send({ error: 'Workspace não encontrado.' });
+    if (!(await requireWorkspaceAccess(request, reply, wsId))) return;
+
+    const rows = await db.all<Record<string, unknown>>('SELECT * FROM endpoints WHERE workspaceId = ? ORDER BY createdAt ASC', [wsId]);
+    const endpoints = rows.map((row) => Object.fromEntries(EXPORTED_FIELDS.map((field) => [field, row[field] ?? null])));
+    const fileName = `mockforge-${workspace.name.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'workspace'}.json`;
+
+    reply.header('Content-Disposition', `attachment; filename="${fileName}"`);
+    return reply.send({
+      format: EXPORT_FORMAT,
+      version: EXPORT_VERSION,
+      exportedAt: new Date().toISOString(),
+      workspace: { name: workspace.name, description: workspace.description ?? '' },
+      endpoints
+    });
+  });
+
+  fastify.post('/_admin/workspaces/:wsId/import', { ...auth, bodyLimit: 20 * 1024 * 1024 }, async (request, reply) => {
+    const { wsId } = request.params as { wsId: string };
+    const db = await getDb();
+    if (!(await db.get('SELECT id FROM workspaces WHERE id = ?', [wsId]))) return reply.status(404).send({ error: 'Workspace não encontrado.' });
+    if (!(await requireWorkspaceAccess(request, reply, wsId))) return;
+    const body = parseOr400(importBody, request.body, reply);
+    if (!body) return;
+
+    const existing = await db.all<any>('SELECT * FROM endpoints WHERE workspaceId = ?', [wsId]);
+    const byRoute = new Map(existing.map((ep) => [`${ep.method} ${ep.path}`, ep]));
+    const result = { created: 0, replaced: 0, skipped: 0 };
+    const touched: string[] = [];
+    const createdHere = new Set<string>();
+
+    await db.exec('BEGIN');
+    try {
+      for (const ep of body.endpoints) {
+        const path = normalizePath(ep.path);
+        const values = [
+          ep.name, path, ep.method, ep.mode, ep.statusCode, ep.delayMs, ep.errorRate,
+          toJsonText(ep.schema),
+          ep.staticResponse == null ? '' : toJsonText(ep.staticResponse),
+          ep.fieldOverrides == null ? '{}' : toJsonText(ep.fieldOverrides),
+          ep.responseHeaders == null ? '{}' : JSON.stringify(ep.responseHeaders)
+        ];
+        const routeKey = `${ep.method} ${path}`;
+        const current = byRoute.get(routeKey);
+
+        if (current && body.onConflict === 'skip') {
+          result.skipped++;
+          continue;
+        }
+        if (current && body.onConflict === 'replace') {
+          // Só guarda versão de mocks que já existiam antes desta importação.
+          if (!createdHere.has(current.id)) await snapshotEndpointVersion(db, current, request.user.id);
+          await db.run(`
+            UPDATE endpoints
+            SET name = ?, path = ?, method = ?, mode = ?, statusCode = ?, delayMs = ?, errorRate = ?, schema = ?,
+                staticResponse = ?, fieldOverrides = ?, responseHeaders = ?, updatedAt = CURRENT_TIMESTAMP
+            WHERE id = ?
+          `, [...values, current.id]);
+          touched.push(current.id);
+          result.replaced++;
+          continue;
+        }
+
+        const id = randomUUID();
+        await db.run(`
+          INSERT INTO endpoints (id, name, path, method, mode, statusCode, delayMs, errorRate, schema, staticResponse, fieldOverrides, responseHeaders, workspaceId)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `, [id, ...values, wsId]);
+        // Duas entradas iguais no mesmo arquivo: a segunda conta como conflito da primeira.
+        if (!current) byRoute.set(routeKey, { id, method: ep.method, path });
+        createdHere.add(id);
+        result.created++;
+      }
+      await db.exec('COMMIT');
+    } catch (err) {
+      await db.exec('ROLLBACK');
+      throw err;
+    }
+    touched.forEach(forgetRoute);
+
+    return reply.send(result);
   });
 
   fastify.get('/_admin/endpoints/:id/versions', auth, async (request, reply) => {

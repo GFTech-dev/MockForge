@@ -55,6 +55,7 @@ graph LR
   - Parâmetros no caminho (`/clientes/:id`) e mocks diferentes por query string (`/clientes?status=ativo`).
   - Headers de resposta customizados por mock (ex.: `X-Total-Count`).
   - Exportação da especificação OpenAPI por workspace (`/_admin/workspaces/:id/openapi.json`).
+  - Exportar e importar os mocks de um workspace em JSON (botões ao lado de "Novo Mock"), para levar mocks entre instâncias ou times.
 
 - **⚡ Engenharia de Caos & Simulação de Resiliência**:
   - **Latência Artificial**: De `0ms` a `5000ms`.
