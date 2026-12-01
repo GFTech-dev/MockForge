@@ -1,12 +1,50 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, type CSSProperties, type FormEvent } from 'react';
 import { X, Users, Key, Building, Plus, Trash2, Shield, Eye, EyeOff } from 'lucide-react';
+import type { ConfirmOptions } from './components/Feedback';
+import type { User, Workspace } from './types';
+
+interface Member {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+}
+
+interface SettingsProps {
+  user: User;
+  initialTab?: SettingsTab;
+  onClose: () => void;
+  apiFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  showNotification: (msg: string, type?: 'success' | 'error') => void;
+  setConfirmDialog: (options: ConfirmOptions) => void;
+  onWorkspacesChange?: () => void;
+}
 
 const maskKey = (key: string) => (key.length > 12 ? `${key.slice(0, 8)}${'•'.repeat(24)}${key.slice(-4)}` : '•'.repeat(key.length));
 
-export function Settings({ user, onClose, apiFetch, showNotification, setConfirmDialog, onWorkspacesChange }) {
-  const [activeTab, setActiveTab] = useState('profile');
-  const [workspaces, setWorkspaces] = useState([]);
-  const [users, setUsers] = useState([]);
+export type SettingsTab = 'profile' | 'workspaces' | 'users';
+
+const ROLE_LABELS: Record<string, string> = { admin: 'Administrador', user: 'Usuário padrão' };
+
+const formatDate = (value?: string) => {
+  if (!value) return '—';
+  // O SQLite grava "AAAA-MM-DD HH:MM:SS" em UTC, sem fuso.
+  const date = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(' ', 'T')}Z`);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
+};
+
+export function Settings({ user, initialTab = 'profile', onClose, apiFetch, showNotification, setConfirmDialog, onWorkspacesChange }: SettingsProps) {
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
   
   // Profile
   const [currentPassword, setCurrentPassword] = useState('');
@@ -17,8 +55,8 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
   // Workspace
   const [wsName, setWsName] = useState('');
   const [wsDesc, setWsDesc] = useState('');
-  const [selectedWs, setSelectedWs] = useState(null);
-  const [wsMembers, setWsMembers] = useState([]);
+  const [selectedWs, setSelectedWs] = useState<Workspace | null>(null);
+  const [wsMembers, setWsMembers] = useState<Member[]>([]);
   const [inviteEmail, setInviteEmail] = useState('');
 
   // User Mgmt
@@ -56,7 +94,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     } catch (e) {}
   };
 
-  const fetchWsMembers = async (wsId) => {
+  const fetchWsMembers = async (wsId: string) => {
     try {
       const res = await apiFetch(`/_admin/workspaces/${wsId}/members`);
       if (res.ok) {
@@ -66,7 +104,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     } catch (e) {}
   };
 
-  const handlePasswordChange = async (e) => {
+  const handlePasswordChange = async (e: FormEvent) => {
     e.preventDefault();
     if (newPassword !== confirmPassword) {
       showNotification('A confirmação não confere com a nova senha.', 'error');
@@ -92,7 +130,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     }
   };
 
-  const handleCreateWs = async (e) => {
+  const handleCreateWs = async (e: FormEvent) => {
     e.preventDefault();
     try {
       const res = await apiFetch('/_admin/workspaces', {
@@ -113,7 +151,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     } catch (e) {}
   };
 
-  const handleCreateUser = async (e) => {
+  const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
     try {
       const res = await apiFetch('/_admin/users', {
@@ -134,7 +172,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     } catch (e) {}
   };
 
-  const handleInvite = async (e) => {
+  const handleInvite = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedWs) return;
     try {
@@ -154,7 +192,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     } catch (e) {}
   };
 
-  const handleDeleteUser = (id) => {
+  const handleDeleteUser = (id: string) => {
     setConfirmDialog({
       msg: 'Deseja realmente remover este usuário?',
       onConfirm: async () => {
@@ -165,12 +203,12 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     });
   };
 
-  const handleRemoveMember = (userId) => {
+  const handleRemoveMember = (userId: string) => {
     setConfirmDialog({
       msg: 'Remover este membro do workspace?',
       onConfirm: async () => {
-        const res = await apiFetch(`/_admin/workspaces/${selectedWs.id}/members/${userId}`, { method: 'DELETE' });
-        if (res.ok) fetchWsMembers(selectedWs.id);
+        const res = await apiFetch(`/_admin/workspaces/${selectedWs!.id}/members/${userId}`, { method: 'DELETE' });
+        if (res.ok) fetchWsMembers(selectedWs!.id);
         else {
           const d = await res.json();
           showNotification(`Erro: ${d.error}`, 'error');
@@ -183,7 +221,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     setConfirmDialog({
       msg: 'Aviso: Isso excluirá o Workspace e todos os seus endpoints de forma permanente. Deseja continuar?',
       onConfirm: async () => {
-        const res = await apiFetch(`/_admin/workspaces/${selectedWs.id}`, { method: 'DELETE' });
+        const res = await apiFetch(`/_admin/workspaces/${selectedWs!.id}`, { method: 'DELETE' });
         if (res.ok) {
           showNotification('Workspace excluído com sucesso!', 'success');
           setSelectedWs(null);
@@ -197,8 +235,8 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     });
   };
 
-  const handleApiKey = async (action) => {
-    const res = await apiFetch(`/_admin/workspaces/${selectedWs.id}/apikey`, {
+  const handleApiKey = async (action: 'generate' | 'revoke') => {
+    const res = await apiFetch(`/_admin/workspaces/${selectedWs!.id}/apikey`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action })
@@ -206,7 +244,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     if (res.ok) {
       const data = await res.json();
       showNotification(action === 'revoke' ? 'Chave de API removida. Workspace agora é público.' : 'Nova Chave de API gerada com sucesso!', 'success');
-      setSelectedWs({ ...selectedWs, apiKey: data.apiKey });
+      setSelectedWs(selectedWs ? { ...selectedWs, apiKey: data.apiKey } : null);
       fetchWorkspaces(); // Update list to reflect changes
     } else {
       const d = await res.json();
@@ -214,7 +252,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
     }
   };
 
-  const tabButtonStyle = (isActive) => ({
+  const tabButtonStyle = (isActive: boolean): CSSProperties => ({
     background: isActive ? 'var(--bg-card-hover)' : 'transparent',
     color: isActive ? 'var(--text-main)' : 'var(--text-muted)',
     border: 'none',
@@ -231,7 +269,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
 
   return (
     <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem' }}>
-      <div style={{ backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-lg)', width: '100%', maxWidth: '900px', height: '80vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 20px 40px rgba(0,0,0,0.5)' }}>
+      <div role="dialog" aria-modal="true" aria-label="Configurações de Acesso" style={{ backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-lg)', width: '100%', maxWidth: '900px', height: '80vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 20px 40px rgba(0,0,0,0.5)' }}>
         
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '1rem 1.5rem', borderBottom: '1px solid var(--border-color)' }}>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 'bold', display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-main)' }}>
@@ -262,6 +300,28 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
           <div style={{ flex: 1, padding: '2rem', overflowY: 'auto', backgroundColor: 'var(--bg-main)' }}>
             
             {activeTab === 'profile' && (
+              <div className="profile-tab">
+              <div className="card-panel">
+                <h3 className="card-title">Minha Conta</h3>
+                <dl className="profile-info">
+                  <div>
+                    <dt>Nome</dt>
+                    <dd>{user.name}</dd>
+                  </div>
+                  <div>
+                    <dt>E-mail</dt>
+                    <dd>{user.email}</dd>
+                  </div>
+                  <div>
+                    <dt>Perfil</dt>
+                    <dd><span className="mode-badge">{ROLE_LABELS[user.role] ?? user.role}</span></dd>
+                  </div>
+                  <div>
+                    <dt>Conta criada em</dt>
+                    <dd>{formatDate(user.createdAt)}</dd>
+                  </div>
+                </dl>
+              </div>
               <div className="card-panel">
                 <h3 className="card-title" style={{ marginBottom: '1rem' }}>Alterar Senha</h3>
                 <form onSubmit={handlePasswordChange} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -284,6 +344,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
                   </div>
                   <button type="submit" className="btn-primary" style={{ marginTop: '0.5rem', width: 'fit-content' }}>Atualizar Senha</button>
                 </form>
+              </div>
               </div>
             )}
 
@@ -341,7 +402,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
                               <button type="button" onClick={() => setShowApiKey(!showApiKey)} className="btn-icon" aria-label={showApiKey ? 'Ocultar chave' : 'Mostrar chave'} title={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}>
                                 {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
                               </button>
-                              <button onClick={() => { navigator.clipboard.writeText(selectedWs.apiKey); showNotification('Chave copiada!', 'success'); }} className="btn-primary">Copiar</button>
+                              <button onClick={() => { navigator.clipboard.writeText(selectedWs.apiKey ?? ""); showNotification('Chave copiada!', 'success'); }} className="btn-primary">Copiar</button>
                             </div>
                             <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
                               <button onClick={() => handleApiKey('generate')} className="btn-primary" style={{ background: 'transparent', border: '1px solid var(--primary)', color: 'var(--primary)' }}>Gerar Nova Chave</button>
@@ -371,14 +432,14 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
                             <td>{m.email}</td>
                             <td><span className="mode-badge">{m.role}</span></td>
                             <td style={{ textAlign: 'right' }}>
-                              <button onClick={() => handleRemoveMember(m.id)} style={{ background: 'transparent', border: 'none', color: 'var(--method-delete)', cursor: 'pointer', padding: '4px' }}>
+                              <button onClick={() => handleRemoveMember(m.id)} aria-label={`Remover ${m.name} do workspace`} title="Remover do workspace" style={{ background: 'transparent', border: 'none', color: 'var(--method-delete)', cursor: 'pointer', padding: '4px' }}>
                                 <Trash2 size={16} />
                               </button>
                             </td>
                           </tr>
                         ))}
                         {wsMembers.length === 0 && (
-                          <tr><td colSpan="4" style={{ textAlign: 'center', padding: '1rem', color: 'var(--text-muted)' }}>Nenhum membro encontrado.</td></tr>
+                          <tr><td colSpan={4} style={{ textAlign: 'center', padding: '1rem', color: 'var(--text-muted)' }}>Nenhum membro encontrado.</td></tr>
                         )}
                       </tbody>
                     </table>
@@ -437,7 +498,7 @@ export function Settings({ user, onClose, apiFetch, showNotification, setConfirm
                           <td><span className="mode-badge">{u.role}</span></td>
                           <td style={{ textAlign: 'right' }}>
                             {u.id !== user.id && (
-                              <button onClick={() => handleDeleteUser(u.id)} style={{ background: 'transparent', border: 'none', color: 'var(--method-delete)', cursor: 'pointer', padding: '4px' }}>
+                              <button onClick={() => handleDeleteUser(u.id)} aria-label={`Excluir o usuário ${u.name}`} title="Excluir usuário" style={{ background: 'transparent', border: 'none', color: 'var(--method-delete)', cursor: 'pointer', padding: '4px' }}>
                                 <Trash2 size={16} />
                               </button>
                             )}
