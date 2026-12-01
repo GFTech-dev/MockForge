@@ -48,8 +48,13 @@ graph LR
 
 - **⚙️ 3 Modos de Operação por Rota**:
   - **🎲 Dynamic Faker**: Gera massa de dados novos e dinâmicos a cada requisição `GET`.
-  - **💾 Stateful SQLite**: Simula banco de dados real. `POST` salva o registro no SQLite local; `GET` busca os salvos; `PUT/DELETE` atualizam e removem.
+  - **💾 Stateful SQLite**: Simula banco de dados real. `POST /recurso` salva; `GET /recurso` lista; `GET/PUT/PATCH/DELETE /recurso/:id` buscam, substituem, mesclam e removem. Rotas aninhadas (`/usuarios/:userId/pedidos`) guardam os registros separados por pai.
   - **📌 Estático**: Retorna um JSON estático pré-configurado.
+
+- **🧭 Rotas e respostas**:
+  - Parâmetros no caminho (`/clientes/:id`) e mocks diferentes por query string (`/clientes?status=ativo`).
+  - Headers de resposta customizados por mock (ex.: `X-Total-Count`).
+  - Exportação da especificação OpenAPI por workspace (`/_admin/workspaces/:id/openapi.json`).
 
 - **⚡ Engenharia de Caos & Simulação de Resiliência**:
   - **Latência Artificial**: De `0ms` a `5000ms`.
@@ -64,6 +69,7 @@ graph LR
 ```bash
 docker run -d \
   -p 3001:3001 \
+  -e ADMIN_PASSWORD='defina-uma-senha-forte' \
   -v $(pwd)/data:/app/data \
   --name mockforge \
   devfurtado/mockforge:latest
@@ -71,8 +77,6 @@ docker run -d \
 
 #### No Portainer / Docker Compose Stack:
 ```yaml
-version: '3.8'
-
 services:
   mockforge:
     image: devfurtado/mockforge:latest
@@ -80,11 +84,32 @@ services:
     restart: unless-stopped
     ports:
       - "3001:3001"
+    environment:
+      - ADMIN_PASSWORD=defina-uma-senha-forte
     volumes:
       - ./data:/app/data
 ```
 
 Acesse o Painel Web em: **`http://localhost:3001`**
+
+#### 🔐 Primeiro acesso
+
+- Usuário: **`admin@mockforge.com`**.
+- Senha: a definida em `ADMIN_PASSWORD` (mínimo 8 caracteres). Sem essa variável, o MockForge gera uma senha aleatória e a mostra **uma única vez** no log do container (`docker logs mockforge`). Troque-a em **Ajustes & Conta**.
+- Não existe senha padrão fixa.
+
+#### ⚙️ Variáveis de ambiente
+
+| Variável | Para que serve |
+|---|---|
+| `ADMIN_PASSWORD` | Senha do administrador criado no primeiro boot. |
+| `JWT_SECRET` | Segredo das sessões (use 32+ caracteres aleatórios). Sem ele, um segredo é gerado e salvo em `data/.jwt-secret`. |
+| `ALLOWED_ORIGIN` | Origens (separadas por vírgula) que podem chamar o painel `/_admin` de outro domínio. Sem ela, só o próprio painel acessa. As rotas de mock continuam abertas a qualquer origem. |
+| `COOKIE_SECURE` | `true` para marcar o cookie de sessão como `Secure` (use com HTTPS). |
+| `TRUST_PROXY` | `true` quando estiver atrás de proxy reverso (Nginx, Traefik, Caddy). |
+| `PORT` / `DB_PATH` | Porta (padrão `3001`) e caminho do banco SQLite (padrão `/app/data/mockforge.db`). |
+
+> O container roda como o usuário sem privilégios `node` (uid 1000). Se o volume `./data` pertencer a outro usuário no host, ajuste com `sudo chown -R 1000:1000 ./data`.
 
 ---
 
@@ -113,8 +138,16 @@ npm run dev
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run dev   # o Vite repassa /_admin e /api para o backend em :3001
 ```
+
+#### Testes do backend:
+```bash
+cd backend
+npm test
+```
+
+Requer Node.js 22.13 ou superior (o banco usa o SQLite embutido no Node, sem dependências nativas).
 
 ---
 

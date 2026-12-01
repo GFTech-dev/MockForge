@@ -1,0 +1,35 @@
+// Cada arquivo de teste roda em um processo separado (node --test), com banco em memória.
+process.env.DB_PATH = ':memory:';
+process.env.ADMIN_PASSWORD = 'senha-de-teste-123';
+process.env.ALLOWED_ORIGIN = 'https://painel.exemplo.com';
+
+import type { FastifyInstance } from 'fastify';
+import { buildApp } from '../src/app';
+
+export const ADMIN = { email: 'admin@mockforge.com', password: 'senha-de-teste-123' };
+
+export async function startApp(): Promise<FastifyInstance> {
+  const app = await buildApp({ logger: false });
+  await app.ready();
+  return app;
+}
+
+/** Faz login e devolve o header Cookie da sessão. */
+export async function login(app: FastifyInstance, email: string, password: string): Promise<string> {
+  const res = await app.inject({ method: 'POST', url: '/_admin/auth/login', payload: { email, password } });
+  if (res.statusCode !== 200) throw new Error(`login falhou (${res.statusCode}): ${res.body}`);
+  const cookie = res.cookies.find((c) => c.name === 'mf_session');
+  if (!cookie) throw new Error('login não devolveu o cookie de sessão');
+  return `mf_session=${cookie.value}`;
+}
+
+export async function defaultWorkspaceId(app: FastifyInstance, cookie: string): Promise<string> {
+  const res = await app.inject({ method: 'GET', url: '/_admin/auth/me', headers: { cookie } });
+  return res.json().workspaces[0].id;
+}
+
+export async function createEndpoint(app: FastifyInstance, cookie: string, data: Record<string, unknown>) {
+  const res = await app.inject({ method: 'POST', url: '/_admin/endpoints', headers: { cookie }, payload: data });
+  if (res.statusCode !== 201) throw new Error(`criação de endpoint falhou (${res.statusCode}): ${res.body}`);
+  return res.json();
+}

@@ -15,7 +15,18 @@ export interface EndpointForSpec {
   schema: string;
   staticResponse?: string | null;
   fieldOverrides?: string | null;
+  responseHeaders?: string | null;
   errorRate: number;
+}
+
+function parseHeaders(text?: string | null): Record<string, string> {
+  if (!text) return {};
+  try {
+    const obj = JSON.parse(text);
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+  } catch {
+    return {};
+  }
 }
 
 const ALL_METHOD_VERBS = ['get', 'post', 'put', 'patch', 'delete'];
@@ -70,9 +81,15 @@ function resolveSchemaAndExample(ep: EndpointForSpec): { schemaSource: any; exam
 function buildOperation(ep: EndpointForSpec, parameters: any[]): any {
   const { schemaSource, example } = resolveSchemaAndExample(ep);
 
+  const headers = parseHeaders(ep.responseHeaders);
   const responses: Record<string, any> = {
     [String(ep.statusCode)]: {
       description: ep.name || 'Resposta mockada',
+      ...(Object.keys(headers).length > 0 && {
+        headers: Object.fromEntries(
+          Object.entries(headers).map(([name, value]) => [name, { schema: { type: 'string' }, example: String(value) }])
+        )
+      }),
       content: {
         'application/json': { schema: inferJsonSchema(schemaSource), example }
       }
@@ -114,21 +131,44 @@ export function buildOpenApiSpec(workspace: WorkspaceForSpec, endpoints: Endpoin
   const paths: Record<string, any> = {};
 
   for (const ep of endpoints) {
-    const openApiPath = ep.path.trim().replace(/:([a-zA-Z0-9_]+)/g, '{$1}');
-    const paramNames = (ep.path.match(/:[a-zA-Z0-9_]+/g) || []).map((p: string) => p.substring(1));
-    const parameters = paramNames.map((name: string) => ({
+    const [rawPath, rawQuery = ''] = ep.path.trim().split('?');
+    const openApiPath = rawPath.replace(/:([a-zA-Z0-9_]+)/g, '{$1}') || '/';
+    const paramNames = (rawPath.match(/:[a-zA-Z0-9_]+/g) || []).map((p: string) => p.substring(1));
+    const pathParams = paramNames.map((name: string) => ({
       name,
       in: 'path',
       required: true,
       schema: { type: 'string' }
     }));
+    const queryParams = rawQuery.split('&').filter(Boolean).map((pair) => {
+      const [name, value] = pair.split('=');
+      return {
+        name,
+        in: 'query',
+        required: true,
+        schema: value === undefined ? { type: 'string' } : { type: 'string', enum: [value] }
+      };
+    });
+    const parameters = [...pathParams, ...queryParams];
 
     const operation = buildOperation(ep, parameters);
-    const verbs = ep.method === 'ALL' ? ALL_METHOD_VERBS : [ep.method.toLowerCase()];
+    // Stateful: a coleção aceita GET/POST e o item ("/{id}") aceita GET/PUT/PATCH/DELETE.
+    const verbs = ep.mode === 'stateful'
+      ? ['get', 'post']
+      : ep.method === 'ALL' ? ALL_METHOD_VERBS : [ep.method.toLowerCase()];
 
     if (!paths[openApiPath]) paths[openApiPath] = {};
     for (const verb of verbs) {
       paths[openApiPath][verb] = operation;
+    }
+
+    if (ep.mode === 'stateful' && !/\}$/.test(openApiPath)) {
+      const itemPath = `${openApiPath.replace(/\/$/, '')}/{id}`;
+      const itemOperation = buildOperation(ep, [...pathParams, { name: 'id', in: 'path', required: true, schema: { type: 'string' } }]);
+      if (!paths[itemPath]) paths[itemPath] = {};
+      for (const verb of ['get', 'put', 'patch', 'delete']) {
+        paths[itemPath][verb] = itemOperation;
+      }
     }
   }
 

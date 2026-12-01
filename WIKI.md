@@ -43,7 +43,7 @@ graph LR
 ```
 
 - **Frontend:** React + Vite + Monaco Editor (Editor estilo VS Code) + TailwindCSS.
-- **Backend:** Fastify + TypeScript + Better-SQLite3.
+- **Backend:** Fastify + TypeScript + SQLite nativo do Node (`node:sqlite`, sem dependências nativas).
 - **Engine Faker:** `@faker-js/faker` para geração inteligente de dados em Português e Inglês.
 
 ---

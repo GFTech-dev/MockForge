@@ -64,6 +64,7 @@ graph LR
 ```bash
 docker run -d \
   -p 3001:3001 \
+  -e ADMIN_PASSWORD='set-a-strong-password' \
   -v $(pwd)/data:/app/data \
   --name mockforge \
   devfurtado/mockforge:latest
@@ -71,8 +72,6 @@ docker run -d \
 
 #### Portainer / Docker Compose Stack:
 ```yaml
-version: '3.8'
-
 services:
   mockforge:
     image: devfurtado/mockforge:latest
@@ -80,11 +79,32 @@ services:
     restart: unless-stopped
     ports:
       - "3001:3001"
+    environment:
+      - ADMIN_PASSWORD=set-a-strong-password
     volumes:
       - ./data:/app/data
 ```
 
 Access the Web Dashboard at: **`http://localhost:3001`**
+
+#### 🔐 First login
+
+- User: **`admin@mockforge.com`**.
+- Password: the value of `ADMIN_PASSWORD` (at least 8 characters). Without it, MockForge generates a random password and prints it **once** in the container log (`docker logs mockforge`). Change it under **Ajustes & Conta**.
+- There is no hardcoded default password.
+
+#### ⚙️ Environment variables
+
+| Variable | Purpose |
+|---|---|
+| `ADMIN_PASSWORD` | Password of the admin created on first boot. |
+| `JWT_SECRET` | Session signing secret (32+ random characters). Without it, a secret is generated and stored in `data/.jwt-secret`. |
+| `ALLOWED_ORIGIN` | Comma-separated origins allowed to call the `/_admin` API cross-site. Unset = same-origin only. Mock routes stay open to any origin. |
+| `COOKIE_SECURE` | `true` to mark the session cookie as `Secure` (use behind HTTPS). |
+| `TRUST_PROXY` | `true` when running behind a reverse proxy. |
+| `PORT` / `DB_PATH` | Port (default `3001`) and SQLite path (default `/app/data/mockforge.db`). |
+
+> The container runs as the unprivileged `node` user (uid 1000). If `./data` belongs to another host user, run `sudo chown -R 1000:1000 ./data`.
 
 ---
 
@@ -113,8 +133,16 @@ npm run dev
 ```bash
 cd frontend
 npm install
-npm run dev
+npm run dev   # Vite proxies /_admin and /api to the backend on :3001
 ```
+
+#### Backend tests:
+```bash
+cd backend
+npm test
+```
+
+Requires Node.js 22.13+ (the database uses Node's built-in SQLite, no native dependencies).
 
 ---
 
