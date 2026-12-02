@@ -150,6 +150,25 @@ npm run dev
 
 ---
 
+### 4. Railway
+
+Instancia en producción: **https://mockforge-production-9f1db2c2.up.railway.app** (proyecto `mockforge` en Railway,
+despliegue automático desde la rama `main`).
+
+- **Build:** el `Dockerfile` de la raíz. Healthcheck `/_admin/health`, reinicio ante fallo (5 intentos).
+- **Volumen** en `/data`, con `DB_PATH=/data/mockforge.db`. El volumen se monta como root y la imagen corre como
+  `node`, así que use `RAILWAY_RUN_UID=0`.
+- **Variables:** `PORT=3001` (Railway inyecta `PORT`; fíjelo para que coincida con el puerto del dominio),
+  `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=true`. `ALLOWED_ORIGIN` queda vacío: panel y API
+  comparten dominio.
+- **Acceso:** `admin@mockforge.com` con la contraseña de `ADMIN_PASSWORD`. Los valores de `ADMIN_PASSWORD` y
+  `JWT_SECRET` están en `.env.railway` en la raíz del clon local (fuera de git). La contraseña solo vale en el primer
+  arranque; después, cámbiela en **Ajustes & Conta**.
+- **CLI:** `railway variable set ...`; en Git Bash de Windows, anteponga `MSYS_NO_PATHCONV=1` a cualquier comando con
+  una ruta (`/data`), si no se convierte en `C:/Program Files/Git/data`.
+
+---
+
 ## 📝 Ejemplo de Estructura JSON
 
 Pega cualquier JSON de ejemplo en la pestaña **Modelo JSON & Schema**:

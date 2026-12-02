@@ -165,6 +165,24 @@ Requer Node.js 22.13 ou superior (o banco usa o SQLite embutido no Node, sem dep
 
 ---
 
+### 4. Railway
+
+Instância em produção: **https://mockforge-production-9f1db2c2.up.railway.app** (projeto `mockforge` no Railway,
+deploy automático da branch `main`).
+
+- **Build:** o `Dockerfile` da raiz. Healthcheck `/_admin/health`, reinício em falha (5 tentativas).
+- **Volume** em `/data`, com `DB_PATH=/data/mockforge.db`. Como o volume chega com dono root e a imagem roda como
+  `node`, use `RAILWAY_RUN_UID=0`.
+- **Variáveis:** `PORT=3001` (o Railway injeta `PORT`; fixe para bater com a porta do domínio), `ADMIN_PASSWORD`,
+  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=true`. `ALLOWED_ORIGIN` fica vazio: painel e API estão no mesmo domínio.
+- **Login:** `admin@mockforge.com`, com a senha de `ADMIN_PASSWORD`. Os valores de `ADMIN_PASSWORD` e `JWT_SECRET`
+  estão em `.env.railway` na raiz do clone local (fora do git). A senha só vale no primeiro boot: depois, troque em
+  **Ajustes & Conta**.
+- **Pela CLI:** `railway variable set ...`; no Git Bash do Windows, prefixe com `MSYS_NO_PATHCONV=1` qualquer comando
+  com caminho (`/data`), senão ele vira `C:/Program Files/Git/data`.
+
+---
+
 ## 📝 Exemplo de Estrutura JSON
 
 Cole qualquer estrutura JSON na aba **Modelo JSON & Schema**:
