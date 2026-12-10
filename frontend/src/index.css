@@ -641,6 +641,32 @@ code, pre, .font-mono {
   opacity: 0.7;
 }
 
+a.login-submit {
+  text-decoration: none;
+}
+
+/* Com o SSO ligado, o login por senha fica em segundo plano. */
+.login-submit-secondary {
+  background-color: transparent;
+  border: 1px solid var(--login-border);
+  color: var(--login-text-muted);
+}
+
+.login-separator {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--login-text-dim);
+}
+
+.login-separator::before,
+.login-separator::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--login-border);
+}
+
 .login-hint {
   font-size: 0.75rem;
   color: var(--login-text-dim);

@@ -9,6 +9,7 @@ import path from 'path';
 import fs from 'fs';
 import { adminRoutes, SESSION_COOKIE } from './routes/adminRoutes';
 import { workspaceRoutes } from './routes/workspaceRoutes';
+import { ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
 import { getDb } from './db/database';
 import { loadConfig, type AppConfig } from './config';
@@ -85,6 +86,7 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
   });
 
   await app.register(adminRoutes, { cookieSecure: config.cookieSecure });
+  await app.register(ssoRoutes, { cookieSecure: config.cookieSecure, jwtSecret: config.jwtSecret });
   await app.register(workspaceRoutes);
 
   const publicPath = path.join(__dirname, '../public');

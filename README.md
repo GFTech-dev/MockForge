@@ -117,6 +117,9 @@ Access the Web Dashboard at: **`http://localhost:3001`**
 | `ALLOWED_ORIGIN` | Comma-separated origins allowed to call the `/_admin` API cross-site. Unset = same-origin only. Mock routes stay open to any origin. |
 | `COOKIE_SECURE` | `true` to mark the session cookie as `Secure` (use behind HTTPS). |
 | `TRUST_PROXY` | `true` when running behind a reverse proxy. |
+| `PUBLIC_URL` | Public dashboard address (e.g. `https://mock.example.com`); required for SSO sign-in. |
+| `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | Optional company SSO (OIDC, e.g. Zitadel): adds "Sign in with GFTech SSO". Redirect URI `{PUBLIC_URL}/_admin/auth/sso/callback`. Only users that already exist with the same (verified) email get in. |
+| `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Project id (roles in the token), the role required to get in, and `true` to turn password sign-in off. |
 | `PORT` / `DB_PATH` | Port (default `3001`) and SQLite path (default `/app/data/mockforge.db`). |
 
 > The container runs as the unprivileged `node` user (uid 1000). If `./data` belongs to another host user, run `sudo chown -R 1000:1000 ./data`.
