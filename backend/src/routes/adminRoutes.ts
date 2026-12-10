@@ -5,6 +5,7 @@ import { getDb, type Db } from '../db/database';
 import { generateMockFromTemplate, parseUserSchema, extractFieldsFromSchema } from '../engine/mockGenerator';
 import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
+import { passwordClosed } from '../auth/sso';
 import {
   apiKeyBody,
   changePasswordBody,
@@ -87,6 +88,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
   fastify.post('/_admin/auth/login', {
     config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
   }, async (request, reply) => {
+    if (passwordClosed()) return reply.status(403).send({ error: 'Entre pelo SSO.' });
     const body = parseOr400(loginBody, request.body, reply);
     if (!body) return;
     const db = await getDb();

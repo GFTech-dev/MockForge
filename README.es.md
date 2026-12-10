@@ -89,6 +89,7 @@ docker run -d \
 > - **Contraseña:** el valor de `ADMIN_PASSWORD` (mínimo 8 caracteres). Si no se define, MockForge genera una contraseña aleatoria y la muestra **una sola vez** en el log del contenedor (`docker logs mockforge`). No existe contraseña predeterminada.
 >
 > Otras variables: `JWT_SECRET` (secreto de sesión; si falta, se genera y guarda en `data/.jwt-secret`), `ALLOWED_ORIGIN` (orígenes permitidos para `/_admin`), `COOKIE_SECURE=true` (detrás de HTTPS), `TRUST_PROXY=true` (detrás de proxy inverso).
+> Inicio de sesión por el SSO de la empresa (opcional, OIDC/Zitadel): `PUBLIC_URL`, `SSO_ISSUER`, `SSO_CLIENT_ID` y `SSO_CLIENT_SECRET` (redirección `{PUBLIC_URL}/_admin/auth/sso/callback`); solo entra quien ya tiene usuario con el mismo correo verificado. `SSO_PROJECT_ID` + `SSO_REQUIRED_ROLE` exigen un rol y `SSO_ONLY=true` desactiva la contraseña.
 >
 > El contenedor se ejecuta con el usuario sin privilegios `node` (uid 1000). Si `./data` pertenece a otro usuario: `sudo chown -R 1000:1000 ./data`.
 

@@ -16,6 +16,8 @@ services:
       # - ALLOWED_ORIGIN=https://painel.exemplo.com
       # - COOKIE_SECURE=true                      # use atrás de HTTPS
       # - TRUST_PROXY=true                        # use atrás de proxy reverso
+      # - PUBLIC_URL=https://mock.exemplo.com     # endereço público (obrigatório para o SSO)
+      # - SSO_ISSUER=https://sso.apps.gftech.dev.br  # login pelo SSO (+ SSO_CLIENT_ID, SSO_CLIENT_SECRET)
     # O container roda como o usuário "node" (uid 1000). Se o seu usuário no host não for o 1000,
     # ajuste o dono da pasta: sudo chown -R 1000:1000 ./data
     volumes:
