@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { RotateCcw, Terminal, Trash2 } from 'lucide-react';
 import { apiFetch, errorMessage } from '../../api';
 import { useLogs } from '../../hooks/useLogs';
+import { formatDbDateTime } from '../../lib/dates';
 import type { Endpoint, Workspace } from '../../types';
 import { useFeedback } from '../Feedback';
 
@@ -98,7 +99,7 @@ export function LogsTab({ workspace, endpoints, initialEndpointId, onLogsCleared
             ) : (
               logs.map((log) => (
                 <tr key={log.id}>
-                  <td className="font-mono">{new Date(log.timestamp).toLocaleString('pt-BR')}</td>
+                  <td className="font-mono">{formatDbDateTime(log.timestamp)}</td>
                   <td>
                     <span className={`method-badge ${log.method.toLowerCase()}`}>{log.method}</span>
                   </td>
