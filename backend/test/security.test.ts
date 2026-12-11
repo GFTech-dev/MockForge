@@ -107,6 +107,33 @@ describe('autenticação (#1, #7, #11)', () => {
     assert.equal(last!.statusCode, 429);
     const blocked = await app.inject({ method: 'POST', url: '/_admin/auth/login', payload: { email: 'alvo@exemplo.com', password: 'senha-certa-1' } });
     assert.equal(blocked.statusCode, 429, 'mesmo com a senha certa, a conta fica bloqueada');
+
+    // MOCKFORGE-6: o bloqueio é do par (e-mail, IP); de outro lugar o dono da conta ainda entra.
+    const outroIp = await app.inject({
+      method: 'POST', url: '/_admin/auth/login', remoteAddress: '10.20.30.40',
+      payload: { email: 'alvo@exemplo.com', password: 'senha-certa-1' }
+    });
+    assert.equal(outroIp.statusCode, 200);
+  });
+
+  it('e-mail inexistente recebe as mesmas respostas que um existente (MOCKFORGE-6)', async () => {
+    const tentar = (email: string, ip: string) =>
+      app.inject({ method: 'POST', url: '/_admin/auth/login', remoteAddress: ip, payload: { email, password: 'errada' } });
+    const respostas = async (email: string, ip: string) => {
+      const out: Array<[number, string]> = [];
+      for (let i = 0; i < 5; i++) {
+        const r = await tentar(email, ip);
+        out.push([r.statusCode, r.json().error]);
+      }
+      return out;
+    };
+    const existente = await respostas(ADMIN.email, '10.20.30.41');
+    const inexistente = await respostas('ninguem@exemplo.com', '10.20.30.42');
+    assert.deepEqual(inexistente, existente);
+    assert.equal(existente[0][0], 401);
+    assert.equal(existente[4][0], 429);
+    // O administrador continua entrando de outro IP.
+    await login(app, ADMIN.email, ADMIN.password);
   });
 });
 

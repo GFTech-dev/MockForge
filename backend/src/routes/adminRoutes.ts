@@ -14,6 +14,7 @@ import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
 import { passwordClosed } from '../auth/sso';
 import { issueSession, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS } from '../auth/session';
+import { clearFailures, emailDelayMs, lockedFor, recordFailure } from '../auth/loginThrottle';
 import {
   apiKeyBody,
   changePasswordBody,
@@ -32,8 +33,6 @@ import {
 
 const MAX_ENDPOINT_VERSIONS = 20;
 export { SESSION_COOKIE };
-const MAX_FAILED_LOGINS = 5;
-const LOCK_MINUTES = 15;
 
 // Hash fixo usado para gastar o mesmo tempo quando o e-mail não existe (evita descobrir e-mails pelo tempo de resposta).
 const DUMMY_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
@@ -100,29 +99,25 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (!body) return;
     const db = await getDb();
 
+    // Bloqueio por par (e-mail, IP), igual para e-mail existente ou não: a resposta não revela quais existem.
+    const tooMany = (ms: number) =>
+      reply.status(429).send({ error: `Muitas tentativas de login. Tente de novo em ${Math.ceil(ms / 60_000)} min.` });
+    const locked = lockedFor(body.email, request.ip);
+    if (locked > 0) return tooMany(locked);
+    const delay = emailDelayMs(body.email);
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+
     const user = await db.get('SELECT * FROM users WHERE email = ?', [body.email]);
-    if (!user) {
-      await bcrypt.compare(body.password, DUMMY_HASH);
+    let passwordOk = false;
+    if (user) passwordOk = await bcrypt.compare(body.password, user.password);
+    else await bcrypt.compare(body.password, DUMMY_HASH);
+    if (!user || !passwordOk) {
+      const lockedNow = recordFailure(body.email, request.ip);
+      if (lockedNow > 0) return tooMany(lockedNow);
       return reply.status(401).send({ error: 'Credenciais inválidas.' });
     }
 
-    if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) {
-      const minutes = Math.ceil((new Date(user.lockedUntil).getTime() - Date.now()) / 60_000);
-      return reply.status(429).send({ error: `Muitas tentativas de login. Conta bloqueada por mais ${minutes} min.` });
-    }
-
-    if (!(await bcrypt.compare(body.password, user.password))) {
-      const attempts = (user.failedLoginAttempts || 0) + 1;
-      if (attempts >= MAX_FAILED_LOGINS) {
-        const until = new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString();
-        await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = ? WHERE id = ?', [until, user.id]);
-        return reply.status(429).send({ error: `Muitas tentativas de login. Conta bloqueada por ${LOCK_MINUTES} min.` });
-      }
-      await db.run('UPDATE users SET failedLoginAttempts = ? WHERE id = ?', [attempts, user.id]);
-      return reply.status(401).send({ error: 'Credenciais inválidas.' });
-    }
-
-    await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
+    clearFailures(body.email, request.ip);
 
     issueSession(fastify, reply, user, { secure: isSecureRequest(request, opts.cookieSecure), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.password });
 

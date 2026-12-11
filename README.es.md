@@ -85,7 +85,7 @@ docker run -d \
 ```
 
 > 🔑 **Primer acceso:**
-> - **Correo:** `admin@mockforge.com`
+> - **Correo:** `admin@mockforge.com` (o el valor de `ADMIN_EMAIL`)
 > - **Contraseña:** el valor de `ADMIN_PASSWORD` (mínimo 8 caracteres). Si no se define, MockForge genera una contraseña aleatoria y la muestra **una sola vez** en el log del contenedor (`docker logs mockforge`). No existe contraseña predeterminada.
 >
 > Otras variables: `JWT_SECRET` (secreto de sesión; si falta, se genera y guarda en `data/.jwt-secret`), `ALLOWED_ORIGIN` (orígenes permitidos para `/_admin`), `COOKIE_SECURE=true` (detrás de HTTPS), `TRUST_PROXY=true` (detrás de proxy inverso).

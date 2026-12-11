@@ -104,7 +104,7 @@ Access the Web Dashboard at: **`http://localhost:3001`**
 
 #### 🔐 First login
 
-- User: **`admin@mockforge.com`**.
+- User: **`admin@mockforge.com`** (or the value of `ADMIN_EMAIL`).
 - Password: the value of `ADMIN_PASSWORD` (at least 8 characters). Without it, MockForge generates a random password and prints it **once** in the container log (`docker logs mockforge`). Change it under **Ajustes & Conta**.
 - There is no hardcoded default password.
 
@@ -113,6 +113,7 @@ Access the Web Dashboard at: **`http://localhost:3001`**
 | Variable | Purpose |
 |---|---|
 | `ADMIN_PASSWORD` | Password of the admin created on first boot. |
+| `ADMIN_EMAIL` | E-mail of the admin created on first boot (default `admin@mockforge.com`). |
 | `JWT_SECRET` | Session signing secret (32+ random characters). Without it, a secret is generated and stored in `data/.jwt-secret`. |
 | `ALLOWED_ORIGIN` | Comma-separated origins allowed to call the `/_admin` API cross-site. Unset = same-origin only. Mock routes stay open to any origin. |
 | `COOKIE_SECURE` | `true` to mark the session cookie as `Secure` (use behind HTTPS). |

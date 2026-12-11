@@ -108,7 +108,7 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 
 #### 🔐 Primeiro acesso
 
-- Usuário: **`admin@mockforge.com`**.
+- Usuário: **`admin@mockforge.com`** (ou o valor de `ADMIN_EMAIL`).
 - Senha: a definida em `ADMIN_PASSWORD` (mínimo 8 caracteres). Sem essa variável, o MockForge gera uma senha aleatória e a mostra **uma única vez** no log do container (`docker logs mockforge`). Troque-a em **Ajustes & Conta**.
 - Não existe senha padrão fixa.
 
@@ -117,6 +117,7 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 | Variável | Para que serve |
 |---|---|
 | `ADMIN_PASSWORD` | Senha do administrador criado no primeiro boot. |
+| `ADMIN_EMAIL` | E-mail do administrador criado no primeiro boot (padrão `admin@mockforge.com`). |
 | `JWT_SECRET` | Segredo das sessões (use 32+ caracteres aleatórios). Sem ele, um segredo é gerado e salvo em `data/.jwt-secret`. |
 | `ALLOWED_ORIGIN` | Origens (separadas por vírgula) que podem chamar o painel `/_admin` de outro domínio. Sem ela, só o próprio painel acessa. As rotas de mock continuam abertas a qualquer origem. |
 | `COOKIE_SECURE` | `true` para marcar o cookie de sessão como `Secure` (use com HTTPS). |

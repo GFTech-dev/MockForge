@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify, type JsonWebKeyInput } from 'crypto';
 import { getDb } from '../db/database';
 import { issueSession, SESSION_MAX_AGE_SECONDS } from './session';
+import { clearFailures } from './loginThrottle';
 
 /**
  * Entrar no painel pelo SSO da casa (Zitadel, OIDC com código e PKCE), ao lado do e-mail e senha.
@@ -216,6 +217,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     const user = await db.get('SELECT * FROM users WHERE lower(email) = ?', [email]);
     if (!user) return back('sem-conta');
     await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
+    clearFailures(user.email);
 
     reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });
     issueSession(fastify, reply, user, { secure: secure(request), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.sso });
