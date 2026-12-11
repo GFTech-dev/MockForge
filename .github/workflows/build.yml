@@ -1,0 +1,106 @@
+name: build
+
+on:
+  push:
+    branches: [develop, release, "hotfix/*"]
+
+permissions:
+  contents: read
+  packages: write
+  # Assinatura sem chave (cosign keyless): o certificado sai do OIDC do GitHub Actions para este workflow.
+  id-token: write
+
+jobs:
+  # Uma imagem por app em apps/<app>, publicada como ${IMAGE_NAME}-<app>. O Kargo detecta a tag nova e promove o
+  # mesmo artefato entre ambientes; main nunca é compilada (produção recebe a imagem que passou por homologação).
+  #   develop -> dev-<sha>           (Warehouse "develop", ambiente dev)
+  #   release -> X.Y.Z-rc.<n>        (Warehouse "release", homologação e produção)
+  #   hotfix/X.Y.Z -> X.Y.Z-rc.<n>   (mesmo Warehouse; o Pilar leva a staging quando pedido no portal)
+  #   sempre  -> sha-<sha>           (o release.yml copia esta para X.Y.Z quando a versão é fechada)
+  images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [api, web, worker]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: version
+        env:
+          APP: ${{ matrix.app }}
+          BRANCH: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          RUN: ${{ github.run_number }}
+        run: |
+          if [ ! -f "apps/$APP/Dockerfile" ]; then exit 0; fi
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+          # Dockerfile com "# contexto: raiz" é montado a partir da raiz (para enxergar libs/); os demais, da pasta do app.
+          if grep -q '^# contexto: raiz' "apps/$APP/Dockerfile"; then
+            echo "context=." >> "$GITHUB_OUTPUT"
+          else
+            echo "context=apps/$APP" >> "$GITHUB_OUTPUT"
+          fi
+          short="${SHA:0:12}"
+          if [ "$BRANCH" = develop ]; then
+            echo "tag=dev-$short" >> "$GITHUB_OUTPUT"
+          elif [[ "$BRANCH" =~ ^hotfix/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            # Correção de uma linha antiga: a versão vem do nome da branch criada pelo Pilar.
+            echo "tag=${BASH_REMATCH[1]}-rc.$RUN" >> "$GITHUB_OUTPUT"
+          else
+            # Próxima minor depois da última tag vX.Y.Z (a versão final é escolhida no "Fechar release").
+            last=$(git tag --list 'v*' --sort=-v:refname | head -n1)
+            IFS=. read -r major minor _ <<< "${last#v}"
+            echo "tag=${major:-0}.$(( ${minor:-0} + 1 )).0-rc.$RUN" >> "$GITHUB_OUTPUT"
+          fi
+          echo "short=$short" >> "$GITHUB_OUTPUT"
+          # Data da imagem = data do commit. Sem isso a imagem da API (estágio final só com COPY) herdava a data da
+          # imagem base, e o Kargo ("NewestBuild") continuava escolhendo uma imagem antiga.
+          echo "epoch=$(git log -1 --format=%ct "$SHA")" >> "$GITHUB_OUTPUT"
+          echo "created=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$SHA")" >> "$GITHUB_OUTPUT"
+          echo "created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v4
+        if: steps.version.outputs.exists == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        id: push
+        if: steps.version.outputs.exists == 'true'
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.version.outputs.epoch }}
+        with:
+          context: ${{ steps.version.outputs.context }}
+          file: apps/${{ matrix.app }}/Dockerfile
+          push: true
+          tags: |
+            ${{ vars.IMAGE_NAME }}-${{ matrix.app }}:${{ steps.version.outputs.tag }}
+            ${{ vars.IMAGE_NAME }}-${{ matrix.app }}:sha-${{ steps.version.outputs.short }}
+          # Sobrescreve org.opencontainers.image.created herdado da imagem base (ex.: dotnet/aspnet) para o NewestBuild do Kargo ordenar pela data do build.
+          labels: |
+            org.opencontainers.image.created=${{ steps.version.outputs.created }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            # A imagem base do .NET traz o rótulo created dela; sem sobrescrever, o Kargo (NewestBuild) lê a data
+            # da base e não a do build.
+            org.opencontainers.image.created=${{ steps.version.outputs.created }}
+            dev.pilar.service-id=${{ vars.SERVICE_ID }}
+      # Assinatura e SBOM pelo digest: valem para todas as tags dessa imagem (rc e a versão final copiada pelo
+      # release.yml). O Kargo só deixa seguir Freight com assinatura deste workflow (kargo/signature.yaml no GitOps).
+      - uses: sigstore/cosign-installer@v3
+        if: steps.version.outputs.exists == 'true'
+      - uses: anchore/sbom-action@v0
+        if: steps.version.outputs.exists == 'true'
+        with:
+          image: ${{ vars.IMAGE_NAME }}-${{ matrix.app }}@${{ steps.push.outputs.digest }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: false
+      - name: Assinar a imagem e atestar o SBOM
+        if: steps.version.outputs.exists == 'true'
+        env:
+          IMAGE: ${{ vars.IMAGE_NAME }}-${{ matrix.app }}@${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
