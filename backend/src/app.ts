@@ -48,19 +48,20 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     }
   });
 
-  // CSP explícita. O Monaco Editor é carregado do jsDelivr (padrão do @monaco-editor/react) e cria workers via blob:.
+  // CSP explícita. O Monaco Editor vem empacotado com o painel (nada de CDN); estilos inline e workers via blob:
+  // continuam liberados porque o Monaco os usa.
   await app.register(fastifyHelmet, {
     global: true,
     contentSecurityPolicy: {
       useDefaults: false,
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'],
-        styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
-        fontSrc: ["'self'", 'data:', 'https://cdn.jsdelivr.net'],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        fontSrc: ["'self'", 'data:'],
         imgSrc: ["'self'", 'data:'],
         workerSrc: ["'self'", 'blob:'],
-        connectSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+        connectSrc: ["'self'"],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         frameAncestors: ["'self'"],

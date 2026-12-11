@@ -204,5 +204,7 @@ describe('CORS e cabeçalhos (#3, #8)', () => {
   it('CSP está ativa', async () => {
     const res = await app.inject({ method: 'GET', url: '/_admin/health' });
     assert.match(String(res.headers['content-security-policy']), /default-src 'self'/);
+    // MOCKFORGE-12: o Monaco vem empacotado; nenhum CDN liberado no painel.
+    assert.doesNotMatch(String(res.headers['content-security-policy']), /jsdelivr/);
   });
 });
