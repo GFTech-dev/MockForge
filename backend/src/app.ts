@@ -11,7 +11,7 @@ import { adminRoutes, SESSION_COOKIE } from './routes/adminRoutes';
 import { workspaceRoutes } from './routes/workspaceRoutes';
 import { ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
-import { getDb } from './db/database';
+import { closeDb, getDb, storedJwtSecret } from './db/database';
 import { loadConfig, type AppConfig } from './config';
 
 const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
@@ -20,7 +20,10 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
   const config = { ...loadConfig(), ...options.config };
   const app = Fastify({ logger: options.logger ?? true, trustProxy: config.trustProxy });
 
-  await getDb();
+  const db = await getDb();
+  const jwtSecret = config.jwtSecret || (await storedJwtSecret());
+  // Postgres: devolve as conexões do pool ao desligar. (O SQLite em memória dos testes não pode ser fechado aqui.)
+  if (db.driver === 'postgres') app.addHook('onClose', async () => closeDb());
 
   // CORS: as rotas públicas de mock aceitam qualquer origem; o painel /_admin só as origens de ALLOWED_ORIGIN
   // (sem ALLOWED_ORIGIN, nenhuma origem cross-site: o painel é servido pelo próprio backend, same-origin).
@@ -73,7 +76,7 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
 
   await app.register(fastifyCookie);
   await app.register(fastifyJwt, {
-    secret: config.jwtSecret,
+    secret: jwtSecret,
     cookie: { cookieName: SESSION_COOKIE, signed: false }
   });
 
@@ -85,8 +88,11 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     }
   });
 
+  // Sonda do Kubernetes (Pilar): sem banco nem autenticação.
+  app.get('/healthz', async (_request, reply) => reply.type('text/plain').send('ok'));
+
   await app.register(adminRoutes, { cookieSecure: config.cookieSecure });
-  await app.register(ssoRoutes, { cookieSecure: config.cookieSecure, jwtSecret: config.jwtSecret });
+  await app.register(ssoRoutes, { cookieSecure: config.cookieSecure, jwtSecret });
   await app.register(workspaceRoutes);
 
   const publicPath = path.join(__dirname, '../public');

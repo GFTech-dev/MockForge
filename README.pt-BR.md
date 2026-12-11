@@ -124,6 +124,7 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 | `PUBLIC_URL` | Endereço público do painel (ex.: `https://mock.exemplo.com`); obrigatório para o login pelo SSO. |
 | `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | SSO da casa (OIDC, ex.: Zitadel), opcional: põe "Entrar com GFTech SSO". Retorno `{PUBLIC_URL}/_admin/auth/sso/callback`. Só entra quem já tem usuário com o mesmo e-mail (verificado). |
 | `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Id do projeto (papéis no token), o papel exigido para entrar e `true` para desligar o login por senha. |
+| `DATABASE_URL` | Postgres (`postgres://usuario:senha@host:5432/banco`). Definida, o MockForge usa o Postgres; sem ela, o SQLite de `DB_PATH`. Para levar os dados de um para o outro: `npm run importar-sqlite -- caminho/mockforge.db`. |
 | `PORT` / `DB_PATH` | Porta (padrão `3001`) e caminho do banco SQLite (padrão `/app/data/mockforge.db`). |
 
 > O container roda como o usuário sem privilégios `node` (uid 1000). Se o volume `./data` pertencer a outro usuário no host, ajuste com `sudo chown -R 1000:1000 ./data`.
