@@ -49,7 +49,8 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
   const url = new URL(request.url, 'http://mockforge.local');
   const pathname = url.pathname;
 
-  const allEndpoints = await db.all('SELECT * FROM endpoints');
+  // Ordem fixa: no empate de pontuação vence sempre o mock mais antigo (antes dependia da ordem do banco).
+  const allEndpoints = await db.all('SELECT * FROM endpoints ORDER BY createdAt ASC, id ASC');
 
   // Se a requisição traz uma API key, workspaces com essa chave ganham o desempate em rotas iguais.
   const apiKey = providedApiKey(request);
@@ -59,21 +60,24 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     owners.forEach((w) => preferred.add(w.id));
   }
 
-  const match = findBestMatch(allEndpoints, reqMethod, pathname, url.searchParams, preferred);
-  if (!match) {
-    return reply.status(404).send({
+  const notFound = () =>
+    reply.status(404).send({
       error: 'Mock Endpoint Not Found',
       message: `Nenhum mock configurado para [${reqMethod}] ${pathname}. Acesse o painel do MockForge para cadastrar esta rota.`,
       path: pathname,
       method: reqMethod
     });
-  }
+
+  const match = findBestMatch(allEndpoints, reqMethod, pathname, url.searchParams, preferred);
+  if (!match) return notFound();
 
   const endpoint = match.endpoint;
 
-  // Workspace protegido por API key
+  // Workspace protegido por API key. Mock cujo workspace não existe mais (órfão) não é servido: sem o workspace
+  // não há como conferir a chave de API que o protegia.
   const workspace = await db.get<{ apiKey: string | null }>('SELECT apiKey FROM workspaces WHERE id = ?', [endpoint.workspaceId]);
-  if (workspace?.apiKey && !(apiKey && safeEqual(apiKey, workspace.apiKey))) {
+  if (!workspace) return notFound();
+  if (workspace.apiKey && !(apiKey && safeEqual(apiKey, workspace.apiKey))) {
     return reply.status(401).send({
       error: 'Unauthorized',
       message: 'Este endpoint pertence a um Workspace protegido. Uma chave de API válida é necessária (X-Api-Key ou Authorization: Bearer).'

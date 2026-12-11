@@ -10,7 +10,7 @@ import fs from 'fs';
 import { adminRoutes } from './routes/adminRoutes';
 import { SESSION_COOKIE } from './auth/session';
 import { workspaceRoutes } from './routes/workspaceRoutes';
-import { ssoRoutes } from './auth/sso';
+import { passwordClosed, ssoConfig, ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
 import { closeDb, getDb, storedJwtSecret } from './db/database';
 import { loadConfig, type AppConfig } from './config';
@@ -20,6 +20,12 @@ const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 export async function buildApp(options: { logger?: boolean; config?: Partial<AppConfig> } = {}): Promise<FastifyInstance> {
   const config = { ...loadConfig(), ...options.config };
   const app = Fastify({ logger: options.logger ?? true, trustProxy: config.trustProxy });
+  if (!ssoConfig()) {
+    // Padrão da casa: SSO nos apps internos. Só avisa; o login por senha continua funcionando.
+    app.log.warn('SSO desligado (faltam SSO_ISSUER, SSO_CLIENT_ID ou PUBLIC_URL): o painel aceita só e-mail e senha.');
+  } else if (!passwordClosed()) {
+    app.log.warn('SSO ligado, mas o login por senha continua aberto (SSO_ONLY diferente de "true").');
+  }
 
   const db = await getDb();
   const jwtSecret = config.jwtSecret || (await storedJwtSecret());

@@ -213,6 +213,33 @@ describe('mocks em execução', () => {
     assert.equal(res.headers['x-ok'], '1');
   });
 
+  it('mock de workspace que não existe mais não é servido (MOCKFORGE-2)', async () => {
+    const ep = await createEndpoint(app, cookie, { name: 'Órfão', path: '/api/orfao', schema: { a: 1 }, workspaceId: wsId });
+    assert.equal((await app.inject({ method: 'GET', url: '/api/orfao' })).statusCode, 200);
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET workspaceId = ? WHERE id = ?', ['workspace-apagado', ep.id]);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/orfao' })).statusCode, 404);
+  });
+
+  it('excluir o mock apaga os logs dele (MOCKFORGE-9)', async () => {
+    const ep = await createEndpoint(app, cookie, { name: 'Com logs', path: '/api/com-logs', schema: { a: 1 }, workspaceId: wsId });
+    await app.inject({ method: 'GET', url: '/api/com-logs' });
+    const db = await getDb();
+    const count = async () => (await db.get<{ n: number }>('SELECT COUNT(*) as n FROM request_logs WHERE endpointId = ?', [ep.id]))!.n;
+    assert.equal(await count(), 1);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/_admin/endpoints/${ep.id}`, headers: { cookie } })).statusCode, 200);
+    assert.equal(await count(), 0);
+  });
+
+  it('empate entre mocks iguais é decidido pelo mais antigo (MOCKFORGE-8)', async () => {
+    const primeiro = await createEndpoint(app, cookie, { name: 'Primeiro', path: '/api/empate', mode: 'static', staticResponse: { quem: 1 }, schema: {}, workspaceId: wsId });
+    const segundo = await createEndpoint(app, cookie, { name: 'Segundo', path: '/api/empate', mode: 'static', staticResponse: { quem: 2 }, schema: {}, workspaceId: wsId });
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET createdAt = ? WHERE id = ?', ['2020-01-01 00:00:00', primeiro.id]);
+    await db.run('UPDATE endpoints SET createdAt = ? WHERE id = ?', ['2030-01-01 00:00:00', segundo.id]);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/empate' })).json().quem, 1);
+  });
+
   it('workspace com API key exige a chave', async () => {
     const ws = await app.inject({ method: 'POST', url: '/_admin/workspaces', headers: { cookie }, payload: { name: 'Protegido' } });
     const protectedWs = ws.json().id;

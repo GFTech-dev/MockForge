@@ -59,7 +59,8 @@ interface Discovery {
 let cache: { issuer: string; doc: Discovery; keys: Jwk[]; at: number } | null = null;
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, init);
+  // Provedor lento não segura o login por minutos: desiste em 10 s (o retorno cai em "?sso_erro=sso").
+  const r = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error(`sso: ${new URL(url).pathname} ${r.status}`);
   return (await r.json()) as T;
 }

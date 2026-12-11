@@ -237,16 +237,18 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
       return reply.status(400).send({ error: 'Não é possível excluir o único workspace restante no sistema.' });
     }
 
+    // Numa transação só: uma falha no meio não deixa o workspace pela metade.
     const endpointIds = (await db.all<{ id: string }>('SELECT id FROM endpoints WHERE workspaceId = ?', [id])).map((e) => e.id);
-    for (const epId of endpointIds) {
-      await db.run('DELETE FROM records WHERE endpointId = ?', [epId]);
-      await db.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [epId]);
-      await db.run('DELETE FROM request_logs WHERE endpointId = ?', [epId]);
-      forgetRoute(epId);
-    }
-    await db.run('DELETE FROM endpoints WHERE workspaceId = ?', [id]);
-    await db.run('DELETE FROM workspace_members WHERE workspaceId = ?', [id]);
-    await db.run('DELETE FROM workspaces WHERE id = ?', [id]);
+    const ofWorkspace = 'SELECT id FROM endpoints WHERE workspaceId = ?';
+    await db.transaction(async (tx) => {
+      await tx.run(`DELETE FROM records WHERE endpointId IN (${ofWorkspace})`, [id]);
+      await tx.run(`DELETE FROM endpoint_versions WHERE endpointId IN (${ofWorkspace})`, [id]);
+      await tx.run(`DELETE FROM request_logs WHERE endpointId IN (${ofWorkspace})`, [id]);
+      await tx.run('DELETE FROM endpoints WHERE workspaceId = ?', [id]);
+      await tx.run('DELETE FROM workspace_members WHERE workspaceId = ?', [id]);
+      await tx.run('DELETE FROM workspaces WHERE id = ?', [id]);
+    });
+    endpointIds.forEach(forgetRoute);
     return reply.send({ success: true, message: 'Workspace excluído com sucesso.' });
   });
 
@@ -348,9 +350,12 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const { id } = request.params as { id: string };
     if (!(await loadEndpointWithAccess(request, reply, id))) return;
     const db = await getDb();
-    await db.run('DELETE FROM records WHERE endpointId = ?', [id]);
-    await db.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [id]);
-    await db.run('DELETE FROM endpoints WHERE id = ?', [id]);
+    await db.transaction(async (tx) => {
+      await tx.run('DELETE FROM records WHERE endpointId = ?', [id]);
+      await tx.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [id]);
+      await tx.run('DELETE FROM request_logs WHERE endpointId = ?', [id]); // os logs não têm chave estrangeira
+      await tx.run('DELETE FROM endpoints WHERE id = ?', [id]);
+    });
     forgetRoute(id);
     return reply.send({ success: true, message: 'Endpoint removido.' });
   });
