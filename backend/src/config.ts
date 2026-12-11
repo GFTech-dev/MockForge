@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'crypto';
-import { resolveDbPath } from './db/database';
+import { resolveDbPath, usesPostgres } from './db/database';
 
 export interface AppConfig {
   port: number;
@@ -26,6 +26,9 @@ function resolveJwtSecret(): string {
     }
     return fromEnv;
   }
+
+  // No Postgres o segredo fica no banco (tabela settings), igual para todas as réplicas: veja buildApp.
+  if (usesPostgres()) return '';
 
   const dbPath = resolveDbPath();
   if (dbPath === ':memory:') return randomBytes(48).toString('hex');

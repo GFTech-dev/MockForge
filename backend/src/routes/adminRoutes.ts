@@ -182,7 +182,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
 
     const defaultWs = await db.get('SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1');
     if (defaultWs) {
-      await db.run('INSERT OR IGNORE INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [
+      await db.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', [
         randomUUID(), defaultWs.id, userId, 'member'
       ]);
     }
@@ -386,8 +386,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const touched: string[] = [];
     const createdHere = new Set<string>();
 
-    await db.exec('BEGIN');
-    try {
+    await db.transaction(async (tx) => {
       for (const ep of body.endpoints) {
         const path = normalizePath(ep.path);
         const values = [
@@ -406,8 +405,8 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
         }
         if (current && body.onConflict === 'replace') {
           // Só guarda versão de mocks que já existiam antes desta importação.
-          if (!createdHere.has(current.id)) await snapshotEndpointVersion(db, current, request.user.id);
-          await db.run(`
+          if (!createdHere.has(current.id)) await snapshotEndpointVersion(tx, current, request.user.id);
+          await tx.run(`
             UPDATE endpoints
             SET name = ?, path = ?, method = ?, mode = ?, statusCode = ?, delayMs = ?, errorRate = ?, schema = ?,
                 staticResponse = ?, fieldOverrides = ?, responseHeaders = ?, updatedAt = CURRENT_TIMESTAMP
@@ -419,7 +418,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
         }
 
         const id = randomUUID();
-        await db.run(`
+        await tx.run(`
           INSERT INTO endpoints (id, name, path, method, mode, statusCode, delayMs, errorRate, schema, staticResponse, fieldOverrides, responseHeaders, workspaceId)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `, [id, ...values, wsId]);
@@ -428,11 +427,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
         createdHere.add(id);
         result.created++;
       }
-      await db.exec('COMMIT');
-    } catch (err) {
-      await db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     touched.forEach(forgetRoute);
 
     return reply.send(result);

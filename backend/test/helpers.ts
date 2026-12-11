@@ -1,5 +1,12 @@
-// Cada arquivo de teste roda em um processo separado (node --test), com banco em memória.
-process.env.DB_PATH = ':memory:';
+// Cada arquivo de teste roda em um processo separado (node --test). Sem TEST_DATABASE_URL: SQLite em memória.
+// Com ela: o mesmo Postgres, num esquema novo por processo (o driver Postgres passa pelos mesmos testes).
+if (process.env.TEST_DATABASE_URL) {
+  process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+  process.env.MOCKFORGE_DB_SCHEMA = `teste_${process.pid}_${Date.now()}`;
+} else {
+  delete process.env.DATABASE_URL;
+  process.env.DB_PATH = ':memory:';
+}
 process.env.ADMIN_PASSWORD = 'senha-de-teste-123';
 process.env.ALLOWED_ORIGIN = 'https://painel.exemplo.com';
 

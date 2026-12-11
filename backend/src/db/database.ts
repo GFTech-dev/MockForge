@@ -1,55 +1,34 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import bcrypt from 'bcryptjs';
 import path from 'path';
-import fs from 'fs';
 import { randomBytes, randomUUID } from 'crypto';
 import { DEMO_ENDPOINTS } from './seed';
 
 /**
- * Camada fina sobre o SQLite nativo do Node (node:sqlite), com a mesma interface assíncrona
- * (get/all/run/exec) que o restante do código já usava com o pacote `sqlite` + driver `sqlite3`.
- * Sem dependência nativa: nada a compilar no `npm install` nem na imagem Docker.
+ * Interface de dados do MockForge, com dois drivers:
+ * - Postgres (db/postgres.ts), quando DATABASE_URL está definida;
+ * - SQLite nativo do Node (db/sqlite.ts), no arquivo DB_PATH, quando não está.
+ *
+ * As rotas escrevem SQL num dialeto comum (placeholders `?`, colunas em camelCase, CURRENT_TIMESTAMP); o driver do
+ * Postgres traduz. A mesma imagem roda nos dois: a troca de banco é só configuração, e o script importar-sqlite leva
+ * os dados de um para o outro.
  */
 export interface RunResult {
   changes: number;
-  lastInsertRowid: number | bigint;
 }
 
 export interface Db {
+  readonly driver: 'sqlite' | 'postgres';
   get<T = any>(sql: string, params?: unknown[]): Promise<T | undefined>;
   all<T = any>(sql: string, params?: unknown[]): Promise<T[]>;
   run(sql: string, params?: unknown[]): Promise<RunResult>;
   exec(sql: string): Promise<void>;
-  close(): void;
+  /** Executa fn numa transação (mesma conexão do começo ao fim); erro desfaz tudo. */
+  transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
 }
 
-function toSqlParams(params: unknown[] = []): SQLInputValue[] {
-  return params.map((p) => {
-    if (p === undefined) return null;
-    if (typeof p === 'boolean') return p ? 1 : 0;
-    return p as SQLInputValue;
-  });
-}
-
-function wrap(raw: DatabaseSync): Db {
-  return {
-    async get(sql, params) {
-      return raw.prepare(sql).get(...toSqlParams(params)) as any;
-    },
-    async all(sql, params) {
-      return raw.prepare(sql).all(...toSqlParams(params)) as any[];
-    },
-    async run(sql, params) {
-      const r = raw.prepare(sql).run(...toSqlParams(params));
-      return { changes: Number(r.changes), lastInsertRowid: r.lastInsertRowid };
-    },
-    async exec(sql) {
-      raw.exec(sql);
-    },
-    close() {
-      raw.close();
-    }
-  };
+export function usesPostgres(): boolean {
+  return Boolean(process.env.DATABASE_URL?.trim());
 }
 
 export function resolveDbPath(): string {
@@ -61,149 +40,54 @@ let dbInit: Promise<Db> | null = null;
 
 export async function getDb(): Promise<Db> {
   if (dbInstance) return dbInstance;
-  if (!dbInit) dbInit = initDb(resolveDbPath());
+  if (!dbInit) dbInit = initDb();
   dbInstance = await dbInit;
   return dbInstance;
 }
 
-/** Usado pelos testes para começar de um banco limpo. */
-export function closeDb() {
-  dbInstance?.close();
+/** Fecha a conexão (fim dos testes, desligamento do servidor). */
+export async function closeDb() {
+  const current = dbInstance;
   dbInstance = null;
   dbInit = null;
+  await current?.close();
 }
 
-async function columnExists(db: Db, table: string, column: string): Promise<boolean> {
-  const cols = await db.all<{ name: string }>(`PRAGMA table_info(${table})`);
-  return cols.some((c) => c.name === column);
-}
+async function initDb(): Promise<Db> {
+  const db = usesPostgres()
+    ? await (await import('./postgres')).openPostgres(process.env.DATABASE_URL!.trim())
+    : (await import('./sqlite')).openSqlite(resolveDbPath());
 
-async function addColumnIfMissing(db: Db, table: string, column: string, definition: string) {
-  if (!(await columnExists(db, table, column))) {
-    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-  }
-}
+  await db.transaction(async (tx) => {
+    if (tx.driver === 'postgres') {
+      // Várias réplicas sobem juntas: só uma cria as tabelas e o primeiro administrador por vez.
+      await tx.exec('SELECT pg_advisory_xact_lock(7314001)');
+    }
+    const schema = tx.driver === 'postgres' ? await import('./postgres') : await import('./sqlite');
+    await schema.createSchema(tx);
+    await bootstrapFirstAdmin(tx);
 
-async function initDb(dbPath: string): Promise<Db> {
-  if (dbPath !== ':memory:') {
-    fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  }
+    // Endpoints sem workspace (ex.: exemplos criados por versões antigas) ficavam invisíveis no painel:
+    // passam a pertencer ao workspace mais antigo.
+    const oldestWs = await tx.get<{ id: string }>('SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1');
+    if (oldestWs) {
+      await tx.run('UPDATE endpoints SET workspaceId = ? WHERE workspaceId IS NULL', [oldestWs.id]);
+    }
+  });
 
-  const db = wrap(new DatabaseSync(dbPath));
-  await db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-
-  await db.exec(`
-    CREATE TABLE IF NOT EXISTS endpoints (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      path TEXT NOT NULL,
-      method TEXT NOT NULL,
-      mode TEXT NOT NULL DEFAULT 'dynamic',
-      statusCode INTEGER NOT NULL DEFAULT 200,
-      delayMs INTEGER NOT NULL DEFAULT 0,
-      errorRate INTEGER NOT NULL DEFAULT 0,
-      schema TEXT NOT NULL,
-      staticResponse TEXT,
-      fieldOverrides TEXT,
-      workspaceId TEXT,
-      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS records (
-      id TEXT PRIMARY KEY,
-      endpointId TEXT NOT NULL,
-      recordId TEXT NOT NULL,
-      data TEXT NOT NULL,
-      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY(endpointId) REFERENCES endpoints(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS request_logs (
-      id TEXT PRIMARY KEY,
-      endpointId TEXT,
-      path TEXT NOT NULL,
-      method TEXT NOT NULL,
-      statusCode INTEGER NOT NULL,
-      responseDelay INTEGER NOT NULL,
-      isSimulatedError INTEGER DEFAULT 0,
-      timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      email TEXT NOT NULL UNIQUE,
-      password TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'user',
-      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP
-    );
-
-    CREATE TABLE IF NOT EXISTS workspaces (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      description TEXT,
-      ownerId TEXT NOT NULL,
-      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      updatedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY(ownerId) REFERENCES users(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS workspace_members (
-      id TEXT PRIMARY KEY,
-      workspaceId TEXT NOT NULL,
-      userId TEXT NOT NULL,
-      role TEXT NOT NULL,
-      createdAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY(workspaceId) REFERENCES workspaces(id) ON DELETE CASCADE,
-      FOREIGN KEY(userId) REFERENCES users(id) ON DELETE CASCADE
-    );
-
-    CREATE TABLE IF NOT EXISTS endpoint_versions (
-      id TEXT PRIMARY KEY,
-      endpointId TEXT NOT NULL,
-      version INTEGER NOT NULL,
-      name TEXT NOT NULL,
-      path TEXT NOT NULL,
-      method TEXT NOT NULL,
-      mode TEXT NOT NULL,
-      statusCode INTEGER NOT NULL,
-      delayMs INTEGER NOT NULL,
-      errorRate INTEGER NOT NULL,
-      schema TEXT NOT NULL,
-      staticResponse TEXT,
-      fieldOverrides TEXT,
-      changedBy TEXT,
-      changedAt DATETIME DEFAULT CURRENT_TIMESTAMP,
-      FOREIGN KEY(endpointId) REFERENCES endpoints(id) ON DELETE CASCADE
-    );
-    CREATE INDEX IF NOT EXISTS idx_endpoint_versions_endpointId ON endpoint_versions(endpointId);
-    CREATE INDEX IF NOT EXISTS idx_request_logs_endpointId ON request_logs(endpointId);
-  `);
-
-  // --- Migrações incrementais (bancos criados por versões anteriores) ---
-  await addColumnIfMissing(db, 'endpoints', 'fieldOverrides', 'TEXT');
-  await addColumnIfMissing(db, 'endpoints', 'workspaceId', 'TEXT');
-  await addColumnIfMissing(db, 'endpoints', 'responseHeaders', 'TEXT');
-  await addColumnIfMissing(db, 'endpoint_versions', 'responseHeaders', 'TEXT');
-  await addColumnIfMissing(db, 'workspaces', 'apiKey', 'TEXT');
-  await addColumnIfMissing(db, 'records', 'scopeKey', "TEXT NOT NULL DEFAULT ''");
-  await addColumnIfMissing(db, 'users', 'failedLoginAttempts', 'INTEGER NOT NULL DEFAULT 0');
-  await addColumnIfMissing(db, 'users', 'lockedUntil', 'TEXT');
-  await db.exec('CREATE INDEX IF NOT EXISTS idx_records_lookup ON records(endpointId, scopeKey, recordId)');
-
-  await bootstrapFirstAdmin(db);
-
-  // Endpoints sem workspace (ex.: exemplos criados por versões antigas) ficavam invisíveis no painel:
-  // passam a pertencer ao workspace mais antigo.
-  const oldestWs = await db.get<{ id: string }>('SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1');
-  if (oldestWs) {
-    await db.run('UPDATE endpoints SET workspaceId = ? WHERE workspaceId IS NULL', [oldestWs.id]);
-  }
-
-  if (dbPath !== ':memory:') console.log('✅ SQLite inicializado em:', dbPath);
   return db;
+}
+
+/**
+ * Segredo do JWT guardado no banco, para quando JWT_SECRET não está definido no Postgres: o mesmo para todas as
+ * réplicas e entre reinícios. (No SQLite continua no arquivo .jwt-secret ao lado do banco; veja config.ts.)
+ */
+export async function storedJwtSecret(): Promise<string> {
+  const db = await getDb();
+  await db.run('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING', [
+    'jwt_secret', randomBytes(48).toString('hex')
+  ]);
+  return (await db.get<{ value: string }>('SELECT value FROM settings WHERE key = ?', ['jwt_secret']))!.value;
 }
 
 /**

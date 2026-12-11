@@ -120,6 +120,7 @@ Access the Web Dashboard at: **`http://localhost:3001`**
 | `PUBLIC_URL` | Public dashboard address (e.g. `https://mock.example.com`); required for SSO sign-in. |
 | `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | Optional company SSO (OIDC, e.g. Zitadel): adds "Sign in with GFTech SSO". Redirect URI `{PUBLIC_URL}/_admin/auth/sso/callback`. Only users that already exist with the same (verified) email get in. |
 | `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Project id (roles in the token), the role required to get in, and `true` to turn password sign-in off. |
+| `DATABASE_URL` | Postgres (`postgres://user:password@host:5432/db`). When set, MockForge uses Postgres; otherwise the SQLite file at `DB_PATH`. To move the data across: `npm run importar-sqlite -- path/mockforge.db`. |
 | `PORT` / `DB_PATH` | Port (default `3001`) and SQLite path (default `/app/data/mockforge.db`). |
 
 > The container runs as the unprivileged `node` user (uid 1000). If `./data` belongs to another host user, run `sudo chown -R 1000:1000 ./data`.
