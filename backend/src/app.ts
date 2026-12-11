@@ -14,6 +14,7 @@ import { passwordClosed, ssoConfig, ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
 import { closeDb, getDb, storedJwtSecret } from './db/database';
 import { loadConfig, type AppConfig } from './config';
+import { perClientMax, rateLimitKey } from './rateLimit';
 
 const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
@@ -72,8 +73,10 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     strictTransportSecurity: false
   });
 
+  // Por cliente (IPv4 ou /64 do IPv6); folga quando o IP visto é privado, que atrás do proxy é o mesmo para todos.
   await app.register(fastifyRateLimit, {
-    max: 150,
+    max: perClientMax(150),
+    keyGenerator: rateLimitKey,
     timeWindow: '1 minute',
     errorResponseBuilder: (_request, context) => ({
       statusCode: 429,

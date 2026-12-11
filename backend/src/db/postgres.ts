@@ -149,6 +149,7 @@ export async function createSchema(db: Db) {
       role TEXT NOT NULL DEFAULT 'user',
       failedLoginAttempts INTEGER NOT NULL DEFAULT 0,
       lockedUntil TEXT,
+      failedLoginSince TEXT,
       tokenVersion INTEGER NOT NULL DEFAULT 0,
       createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
       updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
@@ -204,5 +205,6 @@ export async function createSchema(db: Db) {
 
     -- Migrações incrementais (bancos criados por versões anteriores)
     ALTER TABLE users ADD COLUMN IF NOT EXISTS tokenVersion INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS failedLoginSince TEXT;
   `);
 }

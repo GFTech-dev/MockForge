@@ -14,7 +14,15 @@ import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
 import { passwordClosed } from '../auth/sso';
 import { issueSession, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS } from '../auth/session';
-import { clearFailures, emailDelayMs, lockedFor, recordFailure } from '../auth/loginThrottle';
+import { perClientMax } from '../rateLimit';
+import {
+  accountLocked,
+  clearAccountFailures,
+  clearFailures,
+  lockedFor,
+  recordAccountFailure,
+  recordFailure
+} from '../auth/loginThrottle';
 import {
   apiKeyBody,
   changePasswordBody,
@@ -92,32 +100,34 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
 
   // ---------- 1. Autenticação ----------
   fastify.post('/_admin/auth/login', {
-    config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+    config: { rateLimit: { max: perClientMax(10), timeWindow: '1 minute' } }
   }, async (request, reply) => {
     if (passwordClosed()) return reply.status(403).send({ error: 'Entre pelo SSO.' });
     const body = parseOr400(loginBody, request.body, reply);
     if (!body) return;
     const db = await getDb();
 
-    // Bloqueio por par (e-mail, IP), igual para e-mail existente ou não: a resposta não revela quais existem.
+    // Duas camadas (ver auth/loginThrottle.ts): bloqueio do par (e-mail, cliente), igual para e-mail existente ou
+    // não, e teto por conta no banco, que não depende do IP. Conta bloqueada responde o mesmo 401 de senha errada.
     const tooMany = (ms: number) =>
       reply.status(429).send({ error: `Muitas tentativas de login. Tente de novo em ${Math.ceil(ms / 60_000)} min.` });
     const locked = lockedFor(body.email, request.ip);
     if (locked > 0) return tooMany(locked);
-    const delay = emailDelayMs(body.email);
-    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
 
     const user = await db.get('SELECT * FROM users WHERE email = ?', [body.email]);
+    const usable = user && !accountLocked(user);
     let passwordOk = false;
-    if (user) passwordOk = await bcrypt.compare(body.password, user.password);
+    if (usable) passwordOk = await bcrypt.compare(body.password, user.password);
     else await bcrypt.compare(body.password, DUMMY_HASH);
-    if (!user || !passwordOk) {
+    if (!usable || !passwordOk) {
+      if (usable) await recordAccountFailure(db, user.id);
       const lockedNow = recordFailure(body.email, request.ip);
       if (lockedNow > 0) return tooMany(lockedNow);
       return reply.status(401).send({ error: 'Credenciais inválidas.' });
     }
 
     clearFailures(body.email, request.ip);
+    if (user.failedLoginAttempts || user.lockedUntil) await clearAccountFailures(db, user.id);
 
     issueSession(fastify, reply, user, { secure: isSecureRequest(request, opts.cookieSecure), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.password });
 

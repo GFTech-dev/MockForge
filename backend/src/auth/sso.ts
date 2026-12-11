@@ -2,7 +2,8 @@ import { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify, type JsonWebKeyInput } from 'crypto';
 import { getDb } from '../db/database';
 import { issueSession, SESSION_MAX_AGE_SECONDS } from './session';
-import { clearFailures } from './loginThrottle';
+import { clearAccountFailures, clearFailures } from './loginThrottle';
+import { perClientMax } from '../rateLimit';
 
 /**
  * Entrar no painel pelo SSO da casa (Zitadel, OIDC com código e PKCE), ao lado do e-mail e senha.
@@ -141,7 +142,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     return { enabled: !!cfg, only: cfg?.only === true };
   });
 
-  fastify.get('/_admin/auth/sso/start', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
+  fastify.get('/_admin/auth/sso/start', { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } }, async (request, reply) => {
     const cfg = ssoConfig();
     if (!cfg) return reply.status(404).send({ error: 'SSO desligado.' });
     let doc: Discovery;
@@ -170,7 +171,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     return reply.redirect(url.toString());
   });
 
-  fastify.get('/_admin/auth/sso/callback', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
+  fastify.get('/_admin/auth/sso/callback', { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } }, async (request, reply) => {
     const cfg = ssoConfig();
     if (!cfg) return reply.status(404).send({ error: 'SSO desligado.' });
     const back = (erro: string) => {
@@ -217,7 +218,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     const db = await getDb();
     const user = await db.get('SELECT * FROM users WHERE lower(email) = ?', [email]);
     if (!user) return back('sem-conta');
-    await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
+    await clearAccountFailures(db, user.id); // o SSO desbloqueia o login por senha da conta
     clearFailures(user.email);
 
     reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });

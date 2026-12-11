@@ -84,7 +84,7 @@ export async function workspaceRoutes(fastify: FastifyInstance) {
 
     const result = await db.run(
       // tokenVersion + 1: as sessões abertas do usuário caem junto com a senha antiga.
-      'UPDATE users SET password = ?, failedLoginAttempts = 0, lockedUntil = NULL, tokenVersion = tokenVersion + 1, updatedAt = CURRENT_TIMESTAMP WHERE id = ?',
+      'UPDATE users SET password = ?, failedLoginAttempts = 0, failedLoginSince = NULL, lockedUntil = NULL, tokenVersion = tokenVersion + 1, updatedAt = CURRENT_TIMESTAMP WHERE id = ?',
       [await bcrypt.hash(body.newPassword, 10), id]
     );
     if (result.changes === 0) return reply.status(404).send({ error: 'Usuário não encontrado.' });
