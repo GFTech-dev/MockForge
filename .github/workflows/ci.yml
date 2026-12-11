@@ -13,15 +13,14 @@ jobs:
   # testes do time quando quiser; o nome do job precisa continuar "ci".
   ci:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        app: [web]
     steps:
       - uses: actions/checkout@v7
-      - name: Montar a imagem
-        env:
-          APP: ${{ matrix.app }}
+      - name: Montar as imagens
         run: |
           # Dockerfile com "# contexto: raiz" é montado a partir da raiz; os demais, da pasta do app.
-          if grep -q '^# contexto: raiz' "apps/$APP/Dockerfile"; then ctx=.; else ctx="apps/$APP"; fi
-          docker build -f "apps/$APP/Dockerfile" "$ctx"
+          for app in web; do
+            if grep -q '^# contexto: raiz' "apps/$app/Dockerfile"; then ctx=.; else ctx="apps/$app"; fi
+            echo "::group::$app"
+            docker build -f "apps/$app/Dockerfile" "$ctx"
+            echo "::endgroup::"
+          done
