@@ -149,6 +149,7 @@ export async function createSchema(db: Db) {
       role TEXT NOT NULL DEFAULT 'user',
       failedLoginAttempts INTEGER NOT NULL DEFAULT 0,
       lockedUntil TEXT,
+      tokenVersion INTEGER NOT NULL DEFAULT 0,
       createdAt TEXT DEFAULT CURRENT_TIMESTAMP,
       updatedAt TEXT DEFAULT CURRENT_TIMESTAMP
     );
@@ -198,5 +199,8 @@ export async function createSchema(db: Db) {
     CREATE INDEX IF NOT EXISTS idx_endpoint_versions_endpoint ON endpoint_versions(endpointId);
     CREATE INDEX IF NOT EXISTS idx_request_logs_endpoint ON request_logs(endpointId);
     CREATE INDEX IF NOT EXISTS idx_records_lookup ON records(endpointId, scopeKey, recordId);
+
+    -- Migrações incrementais (bancos criados por versões anteriores)
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS tokenVersion INTEGER NOT NULL DEFAULT 0;
   `);
 }

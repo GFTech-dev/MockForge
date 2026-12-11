@@ -1,7 +1,7 @@
 import { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify, type JsonWebKeyInput } from 'crypto';
 import { getDb } from '../db/database';
-import { SESSION_COOKIE } from '../routes/adminRoutes';
+import { issueSession, SESSION_MAX_AGE_SECONDS } from './session';
 
 /**
  * Entrar no painel pelo SSO da casa (Zitadel, OIDC com código e PKCE), ao lado do e-mail e senha.
@@ -217,9 +217,8 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     if (!user) return back('sem-conta');
     await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
 
-    const token = fastify.jwt.sign({ id: user.id, email: user.email, name: user.name, role: user.role }, { expiresIn: '7d' });
     reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });
-    reply.setCookie(SESSION_COOKIE, token, { path: '/_admin', httpOnly: true, sameSite: 'strict', secure: secure(request), maxAge: 7 * 24 * 60 * 60 });
+    issueSession(fastify, reply, user, { secure: secure(request), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.sso });
     return reply.redirect(`${cfg.publicUrl}/`);
   });
 }

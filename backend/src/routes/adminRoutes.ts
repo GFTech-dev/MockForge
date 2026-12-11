@@ -6,6 +6,7 @@ import { generateMockFromTemplate, parseUserSchema, extractFieldsFromSchema } fr
 import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
 import { passwordClosed } from '../auth/sso';
+import { issueSession, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS } from '../auth/session';
 import {
   apiKeyBody,
   changePasswordBody,
@@ -23,8 +24,7 @@ import {
 } from '../validation';
 
 const MAX_ENDPOINT_VERSIONS = 20;
-export const SESSION_COOKIE = 'mf_session';
-const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
+export { SESSION_COOKIE };
 const MAX_FAILED_LOGINS = 5;
 const LOCK_MINUTES = 15;
 
@@ -117,14 +117,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
 
     await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
 
-    const token = fastify.jwt.sign({ id: user.id, email: user.email, name: user.name, role: user.role }, { expiresIn: '7d' });
-    reply.setCookie(SESSION_COOKIE, token, {
-      path: '/_admin',
-      httpOnly: true,
-      sameSite: 'strict',
-      secure: isSecureRequest(request, opts.cookieSecure),
-      maxAge: SESSION_MAX_AGE_SECONDS
-    });
+    issueSession(fastify, reply, user, { secure: isSecureRequest(request, opts.cookieSecure), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.password });
 
     return reply.send({
       user: { id: user.id, name: user.name, email: user.email, role: user.role, createdAt: user.createdAt },
@@ -133,6 +126,15 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
   });
 
   fastify.post('/_admin/auth/logout', async (request, reply) => {
+    // Sair invalida o token (inclusive cópias dele): sobe a versão das sessões do usuário. Só conta se o token
+    // ainda for o atual, para um token antigo não derrubar as sessões novas.
+    try {
+      await request.jwtVerify();
+      const db = await getDb();
+      await db.run('UPDATE users SET tokenVersion = tokenVersion + 1 WHERE id = ? AND tokenVersion = ?', [request.user.id, Number(request.user.tv ?? 0)]);
+    } catch {
+      // sem sessão válida: só limpa o cookie
+    }
     reply.clearCookie(SESSION_COOKIE, { path: '/_admin', httpOnly: true, sameSite: 'strict', secure: isSecureRequest(request, opts.cookieSecure) });
     return reply.send({ success: true });
   });
@@ -154,7 +156,10 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
       return reply.status(400).send({ error: 'Senha atual incorreta.' });
     }
 
-    await db.run('UPDATE users SET password = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [await bcrypt.hash(body.newPassword, 10), user.id]);
+    // A troca derruba as outras sessões (tokenVersion) e emite um token novo para esta.
+    await db.run('UPDATE users SET password = ?, tokenVersion = tokenVersion + 1, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [await bcrypt.hash(body.newPassword, 10), user.id]);
+    const updated = await db.get('SELECT id, email, name, role, tokenVersion FROM users WHERE id = ?', [user.id]);
+    issueSession(fastify, reply, updated, { secure: isSecureRequest(request, opts.cookieSecure), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.password });
     return reply.send({ success: true, message: 'Senha alterada com sucesso.' });
   });
 

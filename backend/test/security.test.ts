@@ -49,11 +49,47 @@ describe('autenticação (#1, #7, #11)', () => {
     assert.equal((await app.inject({ method: 'GET', url: '/_admin/auth/me', headers: { cookie: adminCookie } })).statusCode, 200);
   });
 
-  it('logout expira o cookie', async () => {
-    const res = await app.inject({ method: 'POST', url: '/_admin/auth/logout', headers: { cookie: adminCookie } });
+  it('logout expira o cookie e invalida o token (MOCKFORGE-3)', async () => {
+    const session = await login(app, ADMIN.email, ADMIN.password);
+    const res = await app.inject({ method: 'POST', url: '/_admin/auth/logout', headers: { cookie: session } });
     assert.equal(res.statusCode, 200);
     const cleared = res.cookies.find((c) => c.name === 'mf_session');
     assert.ok(cleared && (cleared.value === '' || (cleared.expires && cleared.expires.getTime() <= Date.now())));
+    // Uma cópia do token não vale mais depois de sair.
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/workspaces', headers: { cookie: session } })).statusCode, 401);
+    adminCookie = await login(app, ADMIN.email, ADMIN.password);
+  });
+
+  it('token de usuário excluído deixa de valer (MOCKFORGE-3)', async () => {
+    await app.inject({ method: 'POST', url: '/_admin/users', headers: { cookie: adminCookie }, payload: { name: 'Saiu', email: 'saiu@exemplo.com', password: 'senha-saiu-1' } });
+    const session = await login(app, 'saiu@exemplo.com', 'senha-saiu-1');
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/workspaces', headers: { cookie: session } })).statusCode, 200);
+    const users = (await app.inject({ method: 'GET', url: '/_admin/users', headers: { cookie: adminCookie } })).json();
+    const id = users.find((u: any) => u.email === 'saiu@exemplo.com').id;
+    assert.equal((await app.inject({ method: 'DELETE', url: `/_admin/users/${id}`, headers: { cookie: adminCookie } })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/workspaces', headers: { cookie: session } })).statusCode, 401);
+  });
+
+  it('troca e redefinição de senha derrubam as sessões antigas (MOCKFORGE-3)', async () => {
+    await app.inject({ method: 'POST', url: '/_admin/users', headers: { cookie: adminCookie }, payload: { name: 'Troca', email: 'troca@exemplo.com', password: 'senha-troca-1' } });
+    const outraAba = await login(app, 'troca@exemplo.com', 'senha-troca-1');
+    const estaAba = await login(app, 'troca@exemplo.com', 'senha-troca-1');
+
+    const changed = await app.inject({
+      method: 'POST', url: '/_admin/auth/change-password', headers: { cookie: estaAba },
+      payload: { currentPassword: 'senha-troca-1', newPassword: 'senha-troca-2' }
+    });
+    assert.equal(changed.statusCode, 200);
+    const renovada = `mf_session=${changed.cookies.find((c) => c.name === 'mf_session')!.value}`;
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/workspaces', headers: { cookie: outraAba } })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/workspaces', headers: { cookie: estaAba } })).statusCode, 401);
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/workspaces', headers: { cookie: renovada } })).statusCode, 200, 'quem trocou a senha continua logado');
+
+    const users = (await app.inject({ method: 'GET', url: '/_admin/users', headers: { cookie: adminCookie } })).json();
+    const id = users.find((u: any) => u.email === 'troca@exemplo.com').id;
+    const reset = await app.inject({ method: 'PUT', url: `/_admin/users/${id}/password`, headers: { cookie: adminCookie }, payload: { newPassword: 'senha-troca-3' } });
+    assert.equal(reset.statusCode, 200);
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/workspaces', headers: { cookie: renovada } })).statusCode, 401);
   });
 
   it('corpo inválido no login responde 400 sem stack trace', async () => {

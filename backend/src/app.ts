@@ -7,7 +7,8 @@ import fastifyHelmet from '@fastify/helmet';
 import fastifyRateLimit from '@fastify/rate-limit';
 import path from 'path';
 import fs from 'fs';
-import { adminRoutes, SESSION_COOKIE } from './routes/adminRoutes';
+import { adminRoutes } from './routes/adminRoutes';
+import { SESSION_COOKIE } from './auth/session';
 import { workspaceRoutes } from './routes/workspaceRoutes';
 import { ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
@@ -80,12 +81,23 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     cookie: { cookieName: SESSION_COOKIE, signed: false }
   });
 
+  // A assinatura do token não basta: o usuário precisa existir e a versão das sessões dele (trocada na troca ou
+  // redefinição de senha e no logout) precisa bater. Papel e e-mail vêm do banco, não do token.
   app.decorate('authenticate', async (request, reply) => {
     try {
       await request.jwtVerify();
     } catch {
       return reply.status(401).send({ error: 'Não autorizado. Faça login novamente.' });
     }
+    const user = await db.get<{ id: string; email: string; name: string; role: string; tokenVersion: number | null }>(
+      'SELECT id, email, name, role, tokenVersion FROM users WHERE id = ?',
+      [request.user.id]
+    );
+    const version = Number(user?.tokenVersion ?? 0);
+    if (!user || version !== Number(request.user.tv ?? 0)) {
+      return reply.status(401).send({ error: 'Sessão encerrada. Faça login novamente.' });
+    }
+    request.user = { id: user.id, email: user.email, name: user.name, role: user.role, tv: version };
   });
 
   // Sonda do Kubernetes (Pilar): sem banco nem autenticação.
