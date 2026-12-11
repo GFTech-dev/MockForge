@@ -2,7 +2,7 @@ import { ADMIN, createEndpoint, defaultWorkspaceId, login, startApp } from './he
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
-import { generateCNPJ, generateCPF } from '../src/engine/mockGenerator';
+import { generateCNPJ, generateCPF, generateMockFromTemplate, TemplateTooLargeError } from '../src/engine/mockGenerator';
 import { compileRoute, findBestMatch } from '../src/engine/routeMatcher';
 import { getDb } from '../src/db/database';
 
@@ -36,6 +36,36 @@ describe('documentos brasileiros (#31)', () => {
     }
     assert.match(generateCPF(true), /^\d{3}\.\d{3}\.\d{3}-\d{2}$/);
     assert.match(generateCNPJ(true), /^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/);
+  });
+});
+
+/** 5 níveis de arrays de 100 posições: 10^10 objetos sem o teto do gerador. */
+function explosiveTemplate() {
+  let t: any = { id: 1, nome: 'x' };
+  for (let i = 0; i < 5; i++) {
+    const inner = t;
+    t = Array.from({ length: 100 }, (_, j) => (j === 0 ? inner : 0));
+  }
+  return t;
+}
+
+describe('gerador com teto (MOCKFORGE-4)', () => {
+  it('modelo com explosão combinatória falha rápido com erro tratado', () => {
+    const start = Date.now();
+    assert.throws(() => generateMockFromTemplate(explosiveTemplate()), TemplateTooLargeError);
+    assert.ok(Date.now() - start < 2000, 'deveria desistir em menos de 2 s');
+  });
+
+  it('aninhamento acima do limite também é recusado', () => {
+    let deep: any = { folha: 1 };
+    for (let i = 0; i < 40; i++) deep = { filho: deep };
+    assert.throws(() => generateMockFromTemplate(deep), TemplateTooLargeError);
+  });
+
+  it('modelo normal continua igual', () => {
+    const out = generateMockFromTemplate({ itens: [{ id: 1 }, 0, 0], dono: { nome: 'x' } });
+    assert.equal(out.itens.length, 3);
+    assert.equal(typeof out.dono.nome, 'string');
   });
 });
 
@@ -200,6 +230,20 @@ describe('mocks em execução', () => {
     assert.ok(ok.json().every((item: any) => validCpf(item.cpf)));
     const tooMany = await app.inject({ method: 'POST', url: '/_admin/preview', headers: { cookie }, payload: { schema: {}, count: 100000 } });
     assert.equal(tooMany.statusCode, 400);
+  });
+
+  it('mock e preview com modelo explosivo respondem erro claro sem travar (MOCKFORGE-4)', async () => {
+    await createEndpoint(app, cookie, { name: 'Bomba', path: '/api/bomba', schema: explosiveTemplate(), workspaceId: wsId });
+    const res = await app.inject({ method: 'GET', url: '/api/bomba' });
+    assert.equal(res.statusCode, 500);
+    assert.match(res.json().message, /grande demais/);
+
+    const preview = await app.inject({ method: 'POST', url: '/_admin/preview', headers: { cookie }, payload: { schema: explosiveTemplate(), count: 1 } });
+    assert.equal(preview.statusCode, 422);
+
+    const spec = await app.inject({ method: 'GET', url: `/_admin/workspaces/${wsId}/openapi.json`, headers: { cookie } });
+    assert.equal(spec.statusCode, 200);
+    assert.equal((await app.inject({ method: 'GET', url: '/healthz' })).statusCode, 200);
   });
 
   it('logs paginados com X-Total-Count (#23)', async () => {

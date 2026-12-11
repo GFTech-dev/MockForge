@@ -102,10 +102,41 @@ function generateValueFromPreset(preset: FieldPreset, valueHint?: any): any {
   }
 }
 
+/** Teto de valores gerados por chamada e de aninhamento: um array de N posições gera N cópias, recursivamente. */
+export const MAX_GENERATED_VALUES = 20_000;
+export const MAX_TEMPLATE_DEPTH = 20;
+
+/** O modelo pediria valores demais (ou está aninhado demais) para gerar sem travar o servidor. */
+export class TemplateTooLargeError extends Error {
+  constructor() {
+    super(`Modelo grande demais para gerar: o limite é de ${MAX_GENERATED_VALUES} valores e ${MAX_TEMPLATE_DEPTH} níveis de aninhamento. Reduza o tamanho dos arrays do modelo.`);
+    this.name = 'TemplateTooLargeError';
+  }
+}
+
+/** Orçamento de uma geração. Pode ser compartilhado por várias chamadas (ex.: preview com quantidade). */
+export interface GenerationBudget {
+  left: number;
+}
+
+export const newGenerationBudget = (values = MAX_GENERATED_VALUES): GenerationBudget => ({ left: values });
+
+function spend(budget: GenerationBudget, depth: number) {
+  if (depth > MAX_TEMPLATE_DEPTH || --budget.left < 0) throw new TemplateTooLargeError();
+}
+
 /**
  * Inferir inteligência de Faker a partir de uma chave e modelo fornecido pelo usuário
  */
-function generateValueByKeyName(key: string, valueHint?: any, overrides?: Record<string, FieldPreset>, currentPath: string = ''): any {
+function generateValueByKeyName(
+  key: string,
+  valueHint: any,
+  overrides: Record<string, FieldPreset> | undefined,
+  currentPath: string,
+  budget: GenerationBudget,
+  depth: number
+): any {
+  spend(budget, depth);
   const keyPath = currentPath ? `${currentPath}.${key}` : key;
 
   // Se houver um override manual cadastrado pelo usuário para este campo
@@ -119,10 +150,10 @@ function generateValueByKeyName(key: string, valueHint?: any, overrides?: Record
     if (Array.isArray(valueHint)) {
       const templateItem = valueHint[0] || { id: faker.string.uuid(), name: faker.person.fullName() };
       const count = valueHint.length > 0 ? valueHint.length : faker.number.int({ min: 1, max: 3 });
-      return Array.from({ length: count }, () => generateMockFromTemplate(templateItem, overrides, keyPath));
+      return Array.from({ length: count }, () => generateMockFromTemplate(templateItem, overrides, keyPath, budget, depth + 1));
     }
     if (typeof valueHint === 'object') {
-      return generateMockFromTemplate(valueHint, overrides, keyPath);
+      return generateMockFromTemplate(valueHint, overrides, keyPath, budget, depth + 1);
     }
   }
 
@@ -226,9 +257,17 @@ function generateValueByKeyName(key: string, valueHint?: any, overrides?: Record
 }
 
 /**
- * Gera um objeto mockado completo a partir de um modelo/template e overrides de campos
+ * Gera um objeto mockado completo a partir de um modelo/template e overrides de campos.
+ * Lança TemplateTooLargeError quando o modelo passa do orçamento de valores ou de aninhamento.
  */
-export function generateMockFromTemplate(template: any, overrides?: Record<string, FieldPreset>, currentPath: string = ''): any {
+export function generateMockFromTemplate(
+  template: any,
+  overrides?: Record<string, FieldPreset>,
+  currentPath: string = '',
+  budget: GenerationBudget = newGenerationBudget(),
+  depth: number = 0
+): any {
+  spend(budget, depth);
   if (!template || typeof template !== 'object') {
     return { id: faker.string.uuid(), title: faker.lorem.sentence() };
   }
@@ -236,13 +275,13 @@ export function generateMockFromTemplate(template: any, overrides?: Record<strin
   if (Array.isArray(template)) {
     const sampleItem = template[0] || { id: 1, name: 'Item Example' };
     const count = template.length > 0 ? template.length : faker.number.int({ min: 1, max: 3 });
-    return Array.from({ length: count }, () => generateMockFromTemplate(sampleItem, overrides, currentPath));
+    return Array.from({ length: count }, () => generateMockFromTemplate(sampleItem, overrides, currentPath, budget, depth + 1));
   }
 
   const result: Record<string, any> = {};
 
   for (const [key, val] of Object.entries(template)) {
-    result[key] = generateValueByKeyName(key, val, overrides, currentPath);
+    result[key] = generateValueByKeyName(key, val, overrides, currentPath, budget, depth);
   }
 
   return result;

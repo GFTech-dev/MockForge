@@ -2,7 +2,14 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { randomBytes, randomUUID } from 'crypto';
 import { getDb, type Db } from '../db/database';
-import { generateMockFromTemplate, parseUserSchema, extractFieldsFromSchema } from '../engine/mockGenerator';
+import {
+  extractFieldsFromSchema,
+  generateMockFromTemplate,
+  MAX_GENERATED_VALUES,
+  newGenerationBudget,
+  parseUserSchema,
+  TemplateTooLargeError
+} from '../engine/mockGenerator';
 import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
 import { passwordClosed } from '../auth/sso';
@@ -507,10 +514,17 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const parsed = parseUserSchema(body.schema);
     const overrides = typeof body.fieldOverrides === 'string' ? parseUserSchema(body.fieldOverrides) : body.fieldOverrides ?? {};
 
-    if (body.count > 1) {
-      return reply.send(Array.from({ length: body.count }, () => generateMockFromTemplate(parsed, overrides)));
+    // Um orçamento só para todas as cópias do preview (até 100): o total de valores gerados fica limitado.
+    const budget = newGenerationBudget(MAX_GENERATED_VALUES * 5);
+    try {
+      if (body.count > 1) {
+        return reply.send(Array.from({ length: body.count }, () => generateMockFromTemplate(parsed, overrides, '', budget)));
+      }
+      return reply.send(generateMockFromTemplate(parsed, overrides, '', budget));
+    } catch (err) {
+      if (err instanceof TemplateTooLargeError) return reply.status(422).send({ error: err.message });
+      throw err;
     }
-    return reply.send(generateMockFromTemplate(parsed, overrides));
   });
 
   // ---------- 6. Telemetria ----------

@@ -1,6 +1,6 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../db/database';
-import { generateMockFromTemplate, parseUserSchema } from './mockGenerator';
+import { generateMockFromTemplate, parseUserSchema, TemplateTooLargeError } from './mockGenerator';
 import { findBestMatch, describeStatefulTarget } from './routeMatcher';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { isAllowedResponseHeader } from '../validation';
@@ -126,8 +126,20 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     return send(endpoint.statusCode, staticBody);
   }
 
+  // Modelo que pediria valores demais: responde um erro claro em vez de travar o processo.
+  const tooLarge = (err: unknown) => {
+    if (!(err instanceof TemplateTooLargeError)) throw err;
+    return send(500, { error: 'Mock Generation Error', message: err.message });
+  };
+
   if (endpoint.mode !== 'stateful') {
-    return send(endpoint.statusCode, generateMockFromTemplate(schemaObj, fieldOverrides));
+    let generated: unknown;
+    try {
+      generated = generateMockFromTemplate(schemaObj, fieldOverrides);
+    } catch (err) {
+      return tooLarge(err);
+    }
+    return send(endpoint.statusCode, generated);
   }
 
   // ---------- MODO STATEFUL ----------
@@ -170,9 +182,14 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
       return send(200, rows.map((r) => JSON.parse(r.data)));
     }
     // Coleção vazia: gera uma massa inicial de 5 itens e a persiste.
+    let generated: any[];
+    try {
+      generated = Array.from({ length: 5 }, () => generateMockFromTemplate(itemTemplate, fieldOverrides));
+    } catch (err) {
+      return tooLarge(err);
+    }
     const items: any[] = [];
-    for (let i = 0; i < 5; i++) {
-      const item = generateMockFromTemplate(itemTemplate, fieldOverrides);
+    for (const item of generated) {
       if (item.id === undefined || item.id === null) item.id = randomUUID();
       await db.run('INSERT INTO records (id, endpointId, scopeKey, recordId, data) VALUES (?, ?, ?, ?, ?)', [
         randomUUID(), endpoint.id, scopeKey, String(item.id), JSON.stringify(item)
