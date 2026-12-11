@@ -1,0 +1,26 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [develop, release, main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Gerado pelo Pilar na importação: o check "ci" é o que as proteções de develop e release exigem. Troque pelos
+  # testes do time quando quiser; o nome do job precisa continuar "ci".
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Montar as imagens
+        run: |
+          # Dockerfile com "# contexto: raiz" é montado a partir da raiz; os demais, da pasta do app.
+          for app in web; do
+            if grep -q '^# contexto: raiz' "apps/$app/Dockerfile"; then ctx=.; else ctx="apps/$app"; fi
+            echo "::group::$app"
+            docker build -f "apps/$app/Dockerfile" "$ctx"
+            echo "::endgroup::"
+          done

@@ -1,0 +1,25 @@
+name: branch-policy
+
+on:
+  pull_request:
+    branches: [release, main]
+
+permissions: {}
+
+jobs:
+  # Check obrigatório de release e main: rulesets não restringem a branch de origem de um PR.
+  branch-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Origem permitida
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+        run: |
+          case "$BASE:$HEAD" in
+            release:develop|release:hotfix/*|main:release|main:hotfix/*)
+              echo "ok: $HEAD -> $BASE" ;;
+            *)
+              echo "::error::PRs para $BASE só podem vir de $([ "$BASE" = main ] && echo release || echo develop) ou hotfix/* (veio de $HEAD)."
+              exit 1 ;;
+          esac
