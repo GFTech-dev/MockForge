@@ -85,6 +85,9 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     }
   });
 
+  // Sonda do Kubernetes (Pilar): sem banco nem autenticação.
+  app.get('/healthz', async (_request, reply) => reply.type('text/plain').send('ok'));
+
   await app.register(adminRoutes, { cookieSecure: config.cookieSecure });
   await app.register(ssoRoutes, { cookieSecure: config.cookieSecure, jwtSecret: config.jwtSecret });
   await app.register(workspaceRoutes);
