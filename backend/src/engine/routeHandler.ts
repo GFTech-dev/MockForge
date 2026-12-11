@@ -3,6 +3,7 @@ import { getDb } from '../db/database';
 import { generateMockFromTemplate, parseUserSchema } from './mockGenerator';
 import { findBestMatch, describeStatefulTarget } from './routeMatcher';
 import { randomUUID, timingSafeEqual } from 'crypto';
+import { isAllowedResponseHeader } from '../validation';
 
 function parseJsonObject(text: string | null | undefined): Record<string, any> {
   if (!text) return {};
@@ -33,7 +34,16 @@ function scopeKeyOf(scope: Record<string, string>): string {
   return keys.length ? JSON.stringify(keys.map((k) => [k, scope[k]])) : '';
 }
 
+/**
+ * CSP de toda resposta do motor (inclusive 401/404/erro simulado). Os mocks saem no mesmo host do painel: com
+ * `sandbox` o navegador trata a resposta como origem opaca e sem scripts, então um mock com HTML/JS não alcança o
+ * /_admin com o cookie da sessão. Sobrescreve a CSP do painel, que o helmet aplica antes.
+ */
+export const MOCK_CSP = "sandbox; default-src 'none'; frame-ancestors 'none'";
+
 export async function handleMockRequest(request: FastifyRequest, reply: FastifyReply) {
+  reply.header('Content-Security-Policy', MOCK_CSP);
+  reply.header('X-Content-Type-Options', 'nosniff');
   const db = await getDb();
   const reqMethod = request.method.toUpperCase();
   const url = new URL(request.url, 'http://mockforge.local');
@@ -92,10 +102,11 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     });
   }
 
-  const customHeaders = parseJsonObject(endpoint.responseHeaders);
+  // Filtra também na leitura: cabeçalhos gravados antes da lista de proibidos existir não chegam à resposta.
+  const customHeaders = Object.entries(parseJsonObject(endpoint.responseHeaders)).filter(([name]) => isAllowedResponseHeader(name));
   const send = async (status: number, body?: unknown) => {
     await logRequest(status);
-    for (const [name, value] of Object.entries(customHeaders)) {
+    for (const [name, value] of customHeaders) {
       reply.header(name, String(value));
     }
     reply.status(status);

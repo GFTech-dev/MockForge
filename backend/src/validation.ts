@@ -45,7 +45,19 @@ export const resetPasswordBody = z.object({
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ALL'] as const;
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const FORBIDDEN_HEADERS = new Set(['content-length', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade', 'host']);
+/**
+ * Cabeçalhos que um mock não pode definir: os de transporte e os que mexem na segurança da origem do painel
+ * (os mocks são servidos no mesmo host do /_admin: cookie, CSP, sniffing, HSTS, service worker...).
+ */
+const FORBIDDEN_HEADERS = new Set([
+  'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade', 'host',
+  'set-cookie', 'set-cookie2', 'content-security-policy', 'content-security-policy-report-only',
+  'x-content-type-options', 'clear-site-data', 'strict-transport-security', 'x-frame-options', 'refresh',
+  'service-worker-allowed', 'cross-origin-opener-policy', 'cross-origin-embedder-policy', 'cross-origin-resource-policy'
+]);
+
+/** Nome de cabeçalho que um mock pode devolver (também usado na leitura, para o que já estiver gravado no banco). */
+export const isAllowedResponseHeader = (name: string) => HEADER_NAME.test(name) && !FORBIDDEN_HEADERS.has(name.toLowerCase());
 
 /** Headers customizados da resposta: objeto { nome: valor } ou string JSON desse objeto. */
 export const responseHeadersField = z
@@ -71,7 +83,7 @@ export const responseHeadersField = z
     for (const [key, raw] of Object.entries(obj)) {
       const headerName = key.trim();
       const headerValue = String(raw);
-      if (!HEADER_NAME.test(headerName) || FORBIDDEN_HEADERS.has(headerName.toLowerCase())) {
+      if (!isAllowedResponseHeader(headerName)) {
         ctx.addIssue({ code: 'custom', message: `Header não permitido: "${key}".` });
         return z.NEVER;
       }

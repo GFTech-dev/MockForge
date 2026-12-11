@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
 import { generateCNPJ, generateCPF } from '../src/engine/mockGenerator';
 import { compileRoute, findBestMatch } from '../src/engine/routeMatcher';
+import { getDb } from '../src/db/database';
 
 function validCpf(cpf: string) {
   const d = cpf.replace(/\D/g, '').split('').map(Number);
@@ -136,6 +137,50 @@ describe('mocks em execução', () => {
       payload: { name: 'x', path: '/x', schema: {}, workspaceId: wsId, responseHeaders: { 'Content-Length': '1' } }
     });
     assert.equal(bad.statusCode, 400);
+  });
+
+  it('recusa cabeçalhos que mexem na segurança da origem do painel (MOCKFORGE-1)', async () => {
+    for (const header of ['Content-Security-Policy', 'Set-Cookie', 'x-content-type-options', 'Content-Security-Policy-Report-Only', 'Refresh', 'Service-Worker-Allowed']) {
+      const res = await app.inject({
+        method: 'POST', url: '/_admin/endpoints', headers: { cookie },
+        payload: { name: 'x', path: '/x-proibido', schema: {}, workspaceId: wsId, responseHeaders: { [header]: 'a' } }
+      });
+      assert.equal(res.statusCode, 400, `${header} deveria ser recusado`);
+    }
+  });
+
+  it('resposta de mock sai com CSP sandbox e nosniff, mesmo com HTML (MOCKFORGE-1)', async () => {
+    await createEndpoint(app, cookie, {
+      name: 'HTML', path: '/pagina-maliciosa', mode: 'static', workspaceId: wsId, schema: {},
+      staticResponse: JSON.stringify('<html><script>fetch("/_admin/users")</script></html>'),
+      responseHeaders: { 'Content-Type': 'text/html' }
+    });
+    const res = await app.inject({ method: 'GET', url: '/pagina-maliciosa' });
+    assert.equal(res.statusCode, 200);
+    assert.match(String(res.headers['content-type']), /text\/html/);
+    assert.match(String(res.headers['content-security-policy']), /^sandbox; default-src 'none'/);
+    assert.equal(res.headers['x-content-type-options'], 'nosniff');
+
+    const notFound = await app.inject({ method: 'GET', url: '/rota-que-nao-existe' });
+    assert.equal(notFound.statusCode, 404);
+    assert.match(String(notFound.headers['content-security-policy']), /^sandbox/);
+
+    // O painel continua com a CSP normal.
+    const panel = await app.inject({ method: 'GET', url: '/_admin/health' });
+    assert.doesNotMatch(String(panel.headers['content-security-policy']), /sandbox/);
+  });
+
+  it('ignora cabeçalho proibido que já estava gravado no banco (MOCKFORGE-1)', async () => {
+    const ep = await createEndpoint(app, cookie, { name: 'Antigo', path: '/api/antigo-com-cookie', schema: { a: 1 }, workspaceId: wsId });
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET responseHeaders = ? WHERE id = ?', [
+      JSON.stringify({ 'Set-Cookie': 'mf_session=do-atacante; Path=/_admin', 'Content-Security-Policy': "default-src *", 'X-Ok': '1' }), ep.id
+    ]);
+    const res = await app.inject({ method: 'GET', url: '/api/antigo-com-cookie' });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['set-cookie'], undefined);
+    assert.match(String(res.headers['content-security-policy']), /^sandbox/);
+    assert.equal(res.headers['x-ok'], '1');
   });
 
   it('workspace com API key exige a chave', async () => {
