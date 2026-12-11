@@ -107,7 +107,7 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
   }
 
   // Filtra também na leitura: cabeçalhos gravados antes da lista de proibidos existir não chegam à resposta.
-  const customHeaders = Object.entries(parseJsonObject(endpoint.responseHeaders)).filter(([name]) => isAllowedResponseHeader(name));
+  const customHeaders = Object.entries(parseJsonObject(endpoint.responseHeaders)).filter(([name, value]) => isAllowedResponseHeader(name, String(value)));
   const send = async (status: number, body?: unknown) => {
     await logRequest(status);
     for (const [name, value] of customHeaders) {

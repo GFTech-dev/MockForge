@@ -179,6 +179,40 @@ describe('mocks em execução', () => {
     }
   });
 
+  it('recusa cabeçalhos que valem para a origem inteira e WWW-Authenticate fora de Bearer (revisão M-2)', async () => {
+    const criar = (headers: Record<string, string>) =>
+      app.inject({
+        method: 'POST', url: '/_admin/endpoints', headers: { cookie },
+        payload: { name: 'x', path: '/x-proibido-2', schema: {}, workspaceId: wsId, responseHeaders: headers }
+      });
+    const proibidos = ['NEL', 'Report-To', 'Reporting-Endpoints', 'Alt-Svc', 'Origin-Agent-Cluster', 'Permissions-Policy',
+      'Document-Policy', 'Accept-CH', 'Critical-CH', 'X-XSS-Protection'];
+    for (const header of proibidos) {
+      assert.equal((await criar({ [header]: 'a' })).statusCode, 400, `${header} deveria ser recusado`);
+    }
+    assert.equal((await criar({ 'WWW-Authenticate': 'Basic realm="painel"' })).statusCode, 400);
+    assert.equal((await criar({ 'WWW-Authenticate': 'Digest realm="x"' })).statusCode, 400);
+
+    const bearer = await createEndpoint(app, cookie, {
+      name: 'Bearer', path: '/api/precisa-token', statusCode: 401, schema: { erro: 'x' }, workspaceId: wsId,
+      responseHeaders: { 'WWW-Authenticate': 'Bearer realm="api", error="invalid_token"' }
+    });
+    const res = await app.inject({ method: 'GET', url: '/api/precisa-token' });
+    assert.equal(res.statusCode, 401);
+    assert.match(String(res.headers['www-authenticate']), /^Bearer/);
+
+    // Gravados antes da regra: filtrados na leitura.
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET responseHeaders = ? WHERE id = ?', [
+      JSON.stringify({ 'WWW-Authenticate': 'Basic realm="x"', 'Report-To': '{}', NEL: '{}', 'X-Ok': '1' }), bearer.id
+    ]);
+    const filtrada = await app.inject({ method: 'GET', url: '/api/precisa-token' });
+    assert.equal(filtrada.headers['www-authenticate'], undefined);
+    assert.equal(filtrada.headers['report-to'], undefined);
+    assert.equal(filtrada.headers['nel'], undefined);
+    assert.equal(filtrada.headers['x-ok'], '1');
+  });
+
   it('resposta de mock sai com CSP sandbox e nosniff, mesmo com HTML (MOCKFORGE-1)', async () => {
     await createEndpoint(app, cookie, {
       name: 'HTML', path: '/pagina-maliciosa', mode: 'static', workspaceId: wsId, schema: {},
