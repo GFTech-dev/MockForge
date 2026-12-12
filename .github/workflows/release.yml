@@ -1,0 +1,40 @@
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  # A tag vX.Y.Z é criada pelo Pilar ("Fechar release") no commit de uma rc. Sem rebuild: a imagem desse commit
+  # (sha-<sha>) é copiada para X.Y.Z pelo digest, e o SBOM vai anexado à GitHub Release que o Pilar publicou.
+  promote-images:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        app: [api, web, worker]
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        run: if [ -f "apps/${{ matrix.app }}/Dockerfile" ]; then echo "exists=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: imjasonh/setup-crane@v0.7
+        if: steps.check.outputs.exists == 'true'
+      - id: copy
+        if: steps.check.outputs.exists == 'true'
+        env:
+          IMAGE: ${{ vars.IMAGE_NAME }}-${{ matrix.app }}
+          VERSION: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
+          crane copy "$IMAGE:sha-${SHA:0:12}" "$IMAGE:${VERSION#v}"
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+      - uses: anchore/sbom-action@v0
+        if: steps.check.outputs.exists == 'true'
+        with:
+          image: ${{ vars.IMAGE_NAME }}-${{ matrix.app }}:${{ steps.copy.outputs.version }}
+          artifact-name: sbom-${{ matrix.app }}.spdx.json
+          upload-release-assets: true

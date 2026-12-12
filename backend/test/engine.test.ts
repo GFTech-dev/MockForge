@@ -2,8 +2,9 @@ import { ADMIN, createEndpoint, defaultWorkspaceId, login, startApp } from './he
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
-import { generateCNPJ, generateCPF } from '../src/engine/mockGenerator';
+import { generateCNPJ, generateCPF, generateMockFromTemplate, TemplateTooLargeError } from '../src/engine/mockGenerator';
 import { compileRoute, findBestMatch } from '../src/engine/routeMatcher';
+import { getDb } from '../src/db/database';
 
 function validCpf(cpf: string) {
   const d = cpf.replace(/\D/g, '').split('').map(Number);
@@ -35,6 +36,36 @@ describe('documentos brasileiros (#31)', () => {
     }
     assert.match(generateCPF(true), /^\d{3}\.\d{3}\.\d{3}-\d{2}$/);
     assert.match(generateCNPJ(true), /^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/);
+  });
+});
+
+/** 5 níveis de arrays de 100 posições: 10^10 objetos sem o teto do gerador. */
+function explosiveTemplate() {
+  let t: any = { id: 1, nome: 'x' };
+  for (let i = 0; i < 5; i++) {
+    const inner = t;
+    t = Array.from({ length: 100 }, (_, j) => (j === 0 ? inner : 0));
+  }
+  return t;
+}
+
+describe('gerador com teto (MOCKFORGE-4)', () => {
+  it('modelo com explosão combinatória falha rápido com erro tratado', () => {
+    const start = Date.now();
+    assert.throws(() => generateMockFromTemplate(explosiveTemplate()), TemplateTooLargeError);
+    assert.ok(Date.now() - start < 2000, 'deveria desistir em menos de 2 s');
+  });
+
+  it('aninhamento acima do limite também é recusado', () => {
+    let deep: any = { folha: 1 };
+    for (let i = 0; i < 40; i++) deep = { filho: deep };
+    assert.throws(() => generateMockFromTemplate(deep), TemplateTooLargeError);
+  });
+
+  it('modelo normal continua igual', () => {
+    const out = generateMockFromTemplate({ itens: [{ id: 1 }, 0, 0], dono: { nome: 'x' } });
+    assert.equal(out.itens.length, 3);
+    assert.equal(typeof out.dono.nome, 'string');
   });
 });
 
@@ -138,6 +169,111 @@ describe('mocks em execução', () => {
     assert.equal(bad.statusCode, 400);
   });
 
+  it('recusa cabeçalhos que mexem na segurança da origem do painel (MOCKFORGE-1)', async () => {
+    for (const header of ['Content-Security-Policy', 'Set-Cookie', 'x-content-type-options', 'Content-Security-Policy-Report-Only', 'Refresh', 'Service-Worker-Allowed']) {
+      const res = await app.inject({
+        method: 'POST', url: '/_admin/endpoints', headers: { cookie },
+        payload: { name: 'x', path: '/x-proibido', schema: {}, workspaceId: wsId, responseHeaders: { [header]: 'a' } }
+      });
+      assert.equal(res.statusCode, 400, `${header} deveria ser recusado`);
+    }
+  });
+
+  it('recusa cabeçalhos que valem para a origem inteira e WWW-Authenticate fora de Bearer (revisão M-2)', async () => {
+    const criar = (headers: Record<string, string>) =>
+      app.inject({
+        method: 'POST', url: '/_admin/endpoints', headers: { cookie },
+        payload: { name: 'x', path: '/x-proibido-2', schema: {}, workspaceId: wsId, responseHeaders: headers }
+      });
+    const proibidos = ['NEL', 'Report-To', 'Reporting-Endpoints', 'Alt-Svc', 'Origin-Agent-Cluster', 'Permissions-Policy',
+      'Document-Policy', 'Accept-CH', 'Critical-CH', 'X-XSS-Protection'];
+    for (const header of proibidos) {
+      assert.equal((await criar({ [header]: 'a' })).statusCode, 400, `${header} deveria ser recusado`);
+    }
+    assert.equal((await criar({ 'WWW-Authenticate': 'Basic realm="painel"' })).statusCode, 400);
+    assert.equal((await criar({ 'WWW-Authenticate': 'Digest realm="x"' })).statusCode, 400);
+
+    const bearer = await createEndpoint(app, cookie, {
+      name: 'Bearer', path: '/api/precisa-token', statusCode: 401, schema: { erro: 'x' }, workspaceId: wsId,
+      responseHeaders: { 'WWW-Authenticate': 'Bearer realm="api", error="invalid_token"' }
+    });
+    const res = await app.inject({ method: 'GET', url: '/api/precisa-token' });
+    assert.equal(res.statusCode, 401);
+    assert.match(String(res.headers['www-authenticate']), /^Bearer/);
+
+    // Gravados antes da regra: filtrados na leitura.
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET responseHeaders = ? WHERE id = ?', [
+      JSON.stringify({ 'WWW-Authenticate': 'Basic realm="x"', 'Report-To': '{}', NEL: '{}', 'X-Ok': '1' }), bearer.id
+    ]);
+    const filtrada = await app.inject({ method: 'GET', url: '/api/precisa-token' });
+    assert.equal(filtrada.headers['www-authenticate'], undefined);
+    assert.equal(filtrada.headers['report-to'], undefined);
+    assert.equal(filtrada.headers['nel'], undefined);
+    assert.equal(filtrada.headers['x-ok'], '1');
+  });
+
+  it('resposta de mock sai com CSP sandbox e nosniff, mesmo com HTML (MOCKFORGE-1)', async () => {
+    await createEndpoint(app, cookie, {
+      name: 'HTML', path: '/pagina-maliciosa', mode: 'static', workspaceId: wsId, schema: {},
+      staticResponse: JSON.stringify('<html><script>fetch("/_admin/users")</script></html>'),
+      responseHeaders: { 'Content-Type': 'text/html' }
+    });
+    const res = await app.inject({ method: 'GET', url: '/pagina-maliciosa' });
+    assert.equal(res.statusCode, 200);
+    assert.match(String(res.headers['content-type']), /text\/html/);
+    assert.match(String(res.headers['content-security-policy']), /^sandbox; default-src 'none'/);
+    assert.equal(res.headers['x-content-type-options'], 'nosniff');
+
+    const notFound = await app.inject({ method: 'GET', url: '/rota-que-nao-existe' });
+    assert.equal(notFound.statusCode, 404);
+    assert.match(String(notFound.headers['content-security-policy']), /^sandbox/);
+
+    // O painel continua com a CSP normal.
+    const panel = await app.inject({ method: 'GET', url: '/_admin/health' });
+    assert.doesNotMatch(String(panel.headers['content-security-policy']), /sandbox/);
+  });
+
+  it('ignora cabeçalho proibido que já estava gravado no banco (MOCKFORGE-1)', async () => {
+    const ep = await createEndpoint(app, cookie, { name: 'Antigo', path: '/api/antigo-com-cookie', schema: { a: 1 }, workspaceId: wsId });
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET responseHeaders = ? WHERE id = ?', [
+      JSON.stringify({ 'Set-Cookie': 'mf_session=do-atacante; Path=/_admin', 'Content-Security-Policy': "default-src *", 'X-Ok': '1' }), ep.id
+    ]);
+    const res = await app.inject({ method: 'GET', url: '/api/antigo-com-cookie' });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['set-cookie'], undefined);
+    assert.match(String(res.headers['content-security-policy']), /^sandbox/);
+    assert.equal(res.headers['x-ok'], '1');
+  });
+
+  it('mock de workspace que não existe mais não é servido (MOCKFORGE-2)', async () => {
+    const ep = await createEndpoint(app, cookie, { name: 'Órfão', path: '/api/orfao', schema: { a: 1 }, workspaceId: wsId });
+    assert.equal((await app.inject({ method: 'GET', url: '/api/orfao' })).statusCode, 200);
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET workspaceId = ? WHERE id = ?', ['workspace-apagado', ep.id]);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/orfao' })).statusCode, 404);
+  });
+
+  it('excluir o mock apaga os logs dele (MOCKFORGE-9)', async () => {
+    const ep = await createEndpoint(app, cookie, { name: 'Com logs', path: '/api/com-logs', schema: { a: 1 }, workspaceId: wsId });
+    await app.inject({ method: 'GET', url: '/api/com-logs' });
+    const db = await getDb();
+    const count = async () => (await db.get<{ n: number }>('SELECT COUNT(*) as n FROM request_logs WHERE endpointId = ?', [ep.id]))!.n;
+    assert.equal(await count(), 1);
+    assert.equal((await app.inject({ method: 'DELETE', url: `/_admin/endpoints/${ep.id}`, headers: { cookie } })).statusCode, 200);
+    assert.equal(await count(), 0);
+  });
+
+  it('empate entre mocks iguais é decidido pelo mais antigo (MOCKFORGE-8)', async () => {
+    const primeiro = await createEndpoint(app, cookie, { name: 'Primeiro', path: '/api/empate', mode: 'static', staticResponse: { quem: 1 }, schema: {}, workspaceId: wsId });
+    const segundo = await createEndpoint(app, cookie, { name: 'Segundo', path: '/api/empate', mode: 'static', staticResponse: { quem: 2 }, schema: {}, workspaceId: wsId });
+    const db = await getDb();
+    await db.run('UPDATE endpoints SET createdAt = ? WHERE id = ?', ['2020-01-01 00:00:00', primeiro.id]);
+    await db.run('UPDATE endpoints SET createdAt = ? WHERE id = ?', ['2030-01-01 00:00:00', segundo.id]);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/empate' })).json().quem, 1);
+  });
+
   it('workspace com API key exige a chave', async () => {
     const ws = await app.inject({ method: 'POST', url: '/_admin/workspaces', headers: { cookie }, payload: { name: 'Protegido' } });
     const protectedWs = ws.json().id;
@@ -155,6 +291,20 @@ describe('mocks em execução', () => {
     assert.ok(ok.json().every((item: any) => validCpf(item.cpf)));
     const tooMany = await app.inject({ method: 'POST', url: '/_admin/preview', headers: { cookie }, payload: { schema: {}, count: 100000 } });
     assert.equal(tooMany.statusCode, 400);
+  });
+
+  it('mock e preview com modelo explosivo respondem erro claro sem travar (MOCKFORGE-4)', async () => {
+    await createEndpoint(app, cookie, { name: 'Bomba', path: '/api/bomba', schema: explosiveTemplate(), workspaceId: wsId });
+    const res = await app.inject({ method: 'GET', url: '/api/bomba' });
+    assert.equal(res.statusCode, 500);
+    assert.match(res.json().message, /grande demais/);
+
+    const preview = await app.inject({ method: 'POST', url: '/_admin/preview', headers: { cookie }, payload: { schema: explosiveTemplate(), count: 1 } });
+    assert.equal(preview.statusCode, 422);
+
+    const spec = await app.inject({ method: 'GET', url: `/_admin/workspaces/${wsId}/openapi.json`, headers: { cookie } });
+    assert.equal(spec.statusCode, 200);
+    assert.equal((await app.inject({ method: 'GET', url: '/healthz' })).statusCode, 200);
   });
 
   it('logs paginados com X-Total-Count (#23)', async () => {

@@ -13,6 +13,8 @@ WORKDIR /app
 COPY backend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY backend/ ./
+# Typecheck e testes do backend antes de compilar: a imagem não sai se algum falhar (o CI só monta a imagem).
+RUN npm run typecheck && npm test
 RUN npm run build && npm prune --omit=dev
 
 # STAGE 3: imagem final (sem compiladores nem dependências de desenvolvimento)
