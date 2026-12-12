@@ -121,7 +121,7 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 | `JWT_SECRET` | Segredo das sessões (use 32+ caracteres aleatórios). Sem ele, um segredo é gerado e salvo em `data/.jwt-secret`. |
 | `ALLOWED_ORIGIN` | Origens (separadas por vírgula) que podem chamar o painel `/_admin` de outro domínio. Sem ela, só o próprio painel acessa. As rotas de mock continuam abertas a qualquer origem. |
 | `COOKIE_SECURE` | `true` para marcar o cookie de sessão como `Secure` (use com HTTPS). |
-| `TRUST_PROXY` | `true` quando estiver atrás de proxy reverso (Nginx, Traefik, Caddy). |
+| `TRUST_PROXY` | De quais redes aceitar o `X-Forwarded-For` (IP real do cliente). Vazio ou `true`: loopback e a rede de pods do k3s (`10.42.0.0/16`, de onde vem o Traefik do cluster); `false`: nenhuma; ou uma lista de IPs/CIDRs separados por vírgula. Nunca confia em qualquer origem. |
 | `PUBLIC_URL` | Endereço público do painel (ex.: `https://mock.exemplo.com`); obrigatório para o login pelo SSO. |
 | `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | SSO da casa (OIDC, ex.: Zitadel), opcional: põe "Entrar com GFTech SSO". Retorno `{PUBLIC_URL}/_admin/auth/sso/callback`. Só entra quem já tem usuário com o mesmo e-mail (verificado). |
 | `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Id do projeto (papéis no token), o papel exigido para entrar e `true` para desligar o login por senha. |
@@ -179,7 +179,7 @@ deploy automático da branch `main`).
 - **Volume** em `/data`, com `DB_PATH=/data/mockforge.db`. Como o volume chega com dono root e a imagem roda como
   `node`, use `RAILWAY_RUN_UID=0`.
 - **Variáveis:** `PORT=3001` (o Railway injeta `PORT`; fixe para bater com a porta do domínio), `ADMIN_PASSWORD`,
-  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=true`. `ALLOWED_ORIGIN` fica vazio: painel e API estão no mesmo domínio.
+  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<rede de onde o proxy do Railway conecta>` (`true` agora vale só loopback e `10.42.0.0/16`). `ALLOWED_ORIGIN` fica vazio: painel e API estão no mesmo domínio.
 - **Login:** `admin@mockforge.com`, com a senha de `ADMIN_PASSWORD`. Os valores de `ADMIN_PASSWORD` e `JWT_SECRET`
   estão em `.env.railway` na raiz do clone local (fora do git). A senha só vale no primeiro boot: depois, troque em
   **Ajustes & Conta**.

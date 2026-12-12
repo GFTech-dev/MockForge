@@ -117,7 +117,7 @@ Access the Web Dashboard at: **`http://localhost:3001`**
 | `JWT_SECRET` | Session signing secret (32+ random characters). Without it, a secret is generated and stored in `data/.jwt-secret`. |
 | `ALLOWED_ORIGIN` | Comma-separated origins allowed to call the `/_admin` API cross-site. Unset = same-origin only. Mock routes stay open to any origin. |
 | `COOKIE_SECURE` | `true` to mark the session cookie as `Secure` (use behind HTTPS). |
-| `TRUST_PROXY` | `true` when running behind a reverse proxy. |
+| `TRUST_PROXY` | Networks whose `X-Forwarded-For` is trusted (real client IP). Empty or `true`: loopback and the k3s pod network (`10.42.0.0/16`, where the cluster Traefik connects from); `false`: none; or a comma-separated list of IPs/CIDRs. Never trusts any origin. |
 | `PUBLIC_URL` | Public dashboard address (e.g. `https://mock.example.com`); required for SSO sign-in. |
 | `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | Optional company SSO (OIDC, e.g. Zitadel): adds "Sign in with GFTech SSO". Redirect URI `{PUBLIC_URL}/_admin/auth/sso/callback`. Only users that already exist with the same (verified) email get in. |
 | `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Project id (roles in the token), the role required to get in, and `true` to turn password sign-in off. |
@@ -175,7 +175,7 @@ auto-deployed from the `main` branch).
 - **Volume** at `/data`, with `DB_PATH=/data/mockforge.db`. The volume is mounted as root and the image runs as
   `node`, so set `RAILWAY_RUN_UID=0`.
 - **Variables:** `PORT=3001` (Railway injects `PORT`; pin it to match the domain's target port), `ADMIN_PASSWORD`,
-  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=true`. `ALLOWED_ORIGIN` stays empty: dashboard and API share one domain.
+  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<network the Railway proxy connects from>` (`true` now means only loopback and `10.42.0.0/16`). `ALLOWED_ORIGIN` stays empty: dashboard and API share one domain.
 - **Login:** `admin@mockforge.com` with the `ADMIN_PASSWORD` password. The `ADMIN_PASSWORD` and `JWT_SECRET` values
   are in `.env.railway` at the root of the local clone (not in git). The password only applies on first boot;
   afterwards change it under **Ajustes & Conta**.

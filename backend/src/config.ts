@@ -10,7 +10,28 @@ export interface AppConfig {
   adminAllowedOrigins: string[];
   /** Força o cookie de sessão como Secure mesmo atrás de proxy sem X-Forwarded-Proto. */
   cookieSecure: boolean;
-  trustProxy: boolean;
+  /** Redes de onde o X-Forwarded-For é aceito (opção trustProxy do Fastify); `false` = nunca. */
+  trustProxy: string[] | false;
+}
+
+/**
+ * Redes confiáveis por padrão: loopback e a rede de pods do k3s (10.42.0.0/16), de onde o Traefik do cluster
+ * conecta. Confiar na rede de pods inteira é aceitável por ora (não há NetworkPolicy; outro pod do cluster poderia
+ * mandar um X-Forwarded-For inventado), mas nunca "qualquer origem".
+ */
+export const DEFAULT_TRUSTED_PROXIES = ['loopback', '10.42.0.0/16'];
+
+/**
+ * TRUST_PROXY: vazio ou "true" = redes padrão; "false" = não confia em proxy nenhum (o IP é o do socket);
+ * senão, lista de IPs/CIDRs separados por vírgula (aceita também loopback, linklocal e uniquelocal).
+ * "true" antes confiava em qualquer origem, o que deixava qualquer cliente que chegasse direto no app escolher o
+ * próprio IP pelo cabeçalho.
+ */
+export function parseTrustProxy(value: string | undefined): string[] | false {
+  const v = (value ?? '').trim();
+  if (!v || v.toLowerCase() === 'true') return [...DEFAULT_TRUSTED_PROXIES];
+  if (v.toLowerCase() === 'false') return false;
+  return v.split(',').map((s) => s.trim()).filter(Boolean);
 }
 
 /**
@@ -57,6 +78,6 @@ export function loadConfig(): AppConfig {
       .map((o) => o.trim().replace(/\/$/, ''))
       .filter(Boolean),
     cookieSecure: process.env.COOKIE_SECURE === 'true',
-    trustProxy: process.env.TRUST_PROXY === 'true'
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY)
   };
 }

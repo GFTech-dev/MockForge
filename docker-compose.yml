@@ -15,7 +15,7 @@ services:
       # - JWT_SECRET=valor-longo-e-aleatorio      # sem ele, um segredo é gerado e salvo em ./data/.jwt-secret
       # - ALLOWED_ORIGIN=https://painel.exemplo.com
       # - COOKIE_SECURE=true                      # use atrás de HTTPS
-      # - TRUST_PROXY=true                        # use atrás de proxy reverso
+      # - TRUST_PROXY=172.16.0.0/12               # redes do proxy reverso cujo X-Forwarded-For vale (padrão: loopback e 10.42.0.0/16)
       # - PUBLIC_URL=https://mock.exemplo.com     # endereço público (obrigatório para o SSO)
       # - SSO_ISSUER=https://sso.apps.gftech.dev.br  # login pelo SSO (+ SSO_CLIENT_ID, SSO_CLIENT_SECRET)
     # O container roda como o usuário "node" (uid 1000). Se o seu usuário no host não for o 1000,
