@@ -1,4 +1,4 @@
-import { generateMockFromTemplate, parseUserSchema } from './mockGenerator';
+import { generateMockFromTemplate, parseUserSchema, TemplateTooLargeError } from './mockGenerator';
 
 export interface WorkspaceForSpec {
   id: string;
@@ -74,7 +74,14 @@ function resolveSchemaAndExample(ep: EndpointForSpec): { schemaSource: any; exam
     if (ep.fieldOverrides) fieldOverrides = JSON.parse(ep.fieldOverrides);
   } catch {}
 
-  const example = generateMockFromTemplate(schemaObj, fieldOverrides);
+  let example: any;
+  try {
+    example = generateMockFromTemplate(schemaObj, fieldOverrides);
+  } catch (err) {
+    // Modelo grande demais: a especificação sai sem exemplo para este endpoint, sem derrubar a exportação.
+    if (!(err instanceof TemplateTooLargeError)) throw err;
+    example = undefined;
+  }
   return { schemaSource: schemaObj, example };
 }
 

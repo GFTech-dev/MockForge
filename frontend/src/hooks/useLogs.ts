@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '../api';
 import { LOGS_PAGE_SIZE, POLL_INTERVAL_MS } from '../constants';
 import type { Log } from '../types';
+import { usePageVisible } from './usePageVisible';
 
 interface Options {
   workspaceId?: string;
@@ -84,13 +85,19 @@ export function useLogs({ workspaceId, endpointId, active }: Options) {
     if (active) reload();
   }, [reload, active]);
 
+  // Atualização automática só com a aba de logs aberta e a aba do navegador visível; ao voltar, atualiza na hora.
+  const visible = usePageVisible();
+  const wasVisible = useRef(visible);
   useEffect(() => {
-    if (!active) return;
+    const cameBack = visible && !wasVisible.current;
+    wasVisible.current = visible;
+    if (!active || !visible) return;
+    if (cameBack && !pagedRef.current) reload();
     const interval = setInterval(() => {
       if (!pagedRef.current) reload();
     }, POLL_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [reload, active]);
+  }, [reload, active, visible]);
 
   return { logs, total, hasMore: logs.length < total, isLoadingMore, isPaged, reload, loadMore };
 }

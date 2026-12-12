@@ -7,18 +7,26 @@ import fastifyHelmet from '@fastify/helmet';
 import fastifyRateLimit from '@fastify/rate-limit';
 import path from 'path';
 import fs from 'fs';
-import { adminRoutes, SESSION_COOKIE } from './routes/adminRoutes';
+import { adminRoutes } from './routes/adminRoutes';
+import { SESSION_COOKIE } from './auth/session';
 import { workspaceRoutes } from './routes/workspaceRoutes';
-import { ssoRoutes } from './auth/sso';
+import { passwordClosed, ssoConfig, ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
 import { closeDb, getDb, storedJwtSecret } from './db/database';
 import { loadConfig, type AppConfig } from './config';
+import { perClientMax, rateLimitKey } from './rateLimit';
 
 const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
 export async function buildApp(options: { logger?: boolean; config?: Partial<AppConfig> } = {}): Promise<FastifyInstance> {
   const config = { ...loadConfig(), ...options.config };
   const app = Fastify({ logger: options.logger ?? true, trustProxy: config.trustProxy });
+  if (!ssoConfig()) {
+    // Padrão da casa: SSO nos apps internos. Só avisa; o login por senha continua funcionando.
+    app.log.warn('SSO desligado (faltam SSO_ISSUER, SSO_CLIENT_ID ou PUBLIC_URL): o painel aceita só e-mail e senha.');
+  } else if (!passwordClosed()) {
+    app.log.warn('SSO ligado, mas o login por senha continua aberto (SSO_ONLY diferente de "true").');
+  }
 
   const db = await getDb();
   const jwtSecret = config.jwtSecret || (await storedJwtSecret());
@@ -41,19 +49,20 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     }
   });
 
-  // CSP explícita. O Monaco Editor é carregado do jsDelivr (padrão do @monaco-editor/react) e cria workers via blob:.
+  // CSP explícita. O Monaco Editor vem empacotado com o painel (nada de CDN); estilos inline e workers via blob:
+  // continuam liberados porque o Monaco os usa.
   await app.register(fastifyHelmet, {
     global: true,
     contentSecurityPolicy: {
       useDefaults: false,
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'", 'https://cdn.jsdelivr.net'],
-        styleSrc: ["'self'", "'unsafe-inline'", 'https://cdn.jsdelivr.net'],
-        fontSrc: ["'self'", 'data:', 'https://cdn.jsdelivr.net'],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        fontSrc: ["'self'", 'data:'],
         imgSrc: ["'self'", 'data:'],
         workerSrc: ["'self'", 'blob:'],
-        connectSrc: ["'self'", 'https://cdn.jsdelivr.net'],
+        connectSrc: ["'self'"],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         frameAncestors: ["'self'"],
@@ -64,8 +73,10 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     strictTransportSecurity: false
   });
 
+  // Por cliente (IPv4 ou /64 do IPv6); folga quando o IP visto é privado, que atrás do proxy é o mesmo para todos.
   await app.register(fastifyRateLimit, {
-    max: 150,
+    max: perClientMax(150),
+    keyGenerator: rateLimitKey,
     timeWindow: '1 minute',
     errorResponseBuilder: (_request, context) => ({
       statusCode: 429,
@@ -80,12 +91,23 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
     cookie: { cookieName: SESSION_COOKIE, signed: false }
   });
 
+  // A assinatura do token não basta: o usuário precisa existir e a versão das sessões dele (trocada na troca ou
+  // redefinição de senha e no logout) precisa bater. Papel e e-mail vêm do banco, não do token.
   app.decorate('authenticate', async (request, reply) => {
     try {
       await request.jwtVerify();
     } catch {
       return reply.status(401).send({ error: 'Não autorizado. Faça login novamente.' });
     }
+    const user = await db.get<{ id: string; email: string; name: string; role: string; tokenVersion: number | null }>(
+      'SELECT id, email, name, role, tokenVersion FROM users WHERE id = ?',
+      [request.user.id]
+    );
+    const version = Number(user?.tokenVersion ?? 0);
+    if (!user || version !== Number(request.user.tv ?? 0)) {
+      return reply.status(401).send({ error: 'Sessão encerrada. Faça login novamente.' });
+    }
+    request.user = { id: user.id, email: user.email, name: user.name, role: user.role, tv: version };
   });
 
   // Sonda do Kubernetes (Pilar): sem banco nem autenticação.

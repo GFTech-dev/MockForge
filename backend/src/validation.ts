@@ -45,7 +45,32 @@ export const resetPasswordBody = z.object({
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ALL'] as const;
 
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const FORBIDDEN_HEADERS = new Set(['content-length', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade', 'host']);
+/**
+ * Cabeçalhos que um mock não pode definir: os de transporte e os que mexem na segurança da origem do painel
+ * (os mocks são servidos no mesmo host do /_admin: cookie, CSP, sniffing, HSTS, service worker...).
+ */
+const FORBIDDEN_HEADERS = new Set([
+  'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'upgrade', 'host',
+  'set-cookie', 'set-cookie2', 'content-security-policy', 'content-security-policy-report-only',
+  'x-content-type-options', 'clear-site-data', 'strict-transport-security', 'x-frame-options', 'refresh',
+  'service-worker-allowed', 'cross-origin-opener-policy', 'cross-origin-embedder-policy', 'cross-origin-resource-policy',
+  // Valem para a origem inteira: coletor de relatórios (receberia URLs e erros do painel), Alt-Svc, políticas...
+  'nel', 'report-to', 'reporting-endpoints', 'alt-svc', 'origin-agent-cluster', 'permissions-policy',
+  'document-policy', 'accept-ch', 'critical-ch', 'x-xss-protection'
+]);
+
+/**
+ * Cabeçalho que um mock pode devolver (também usado na leitura, para o que já estiver gravado no banco).
+ * WWW-Authenticate só com o esquema Bearer: Basic/Digest fariam o navegador abrir a caixa de usuário e senha com o
+ * nome do host do MockForge.
+ */
+export const isAllowedResponseHeader = (name: string, value?: string) => {
+  if (!HEADER_NAME.test(name)) return false;
+  const lower = name.toLowerCase();
+  if (FORBIDDEN_HEADERS.has(lower)) return false;
+  if (lower === 'www-authenticate') return /^\s*Bearer(\s|$)/i.test(value ?? '');
+  return true;
+};
 
 /** Headers customizados da resposta: objeto { nome: valor } ou string JSON desse objeto. */
 export const responseHeadersField = z
@@ -71,7 +96,7 @@ export const responseHeadersField = z
     for (const [key, raw] of Object.entries(obj)) {
       const headerName = key.trim();
       const headerValue = String(raw);
-      if (!HEADER_NAME.test(headerName) || FORBIDDEN_HEADERS.has(headerName.toLowerCase())) {
+      if (!isAllowedResponseHeader(headerName, headerValue)) {
         ctx.addIssue({ code: 'custom', message: `Header não permitido: "${key}".` });
         return z.NEVER;
       }
