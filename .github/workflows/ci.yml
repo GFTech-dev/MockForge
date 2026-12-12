@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read # o primeiro passo lista os arquivos do PR
 
 # Um push novo no PR cancela a execução anterior: o check só vale para o último commit.
 concurrency:
@@ -24,29 +23,27 @@ jobs:
   # filtro de documentação fica dentro do job, e não em "paths" no gatilho, que deixaria o check pendente).
   ci:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: ${{ fromJSON(vars.RUNNER_CI || '"ubuntu-latest"') }}
+    runs-on: ${{ vars.RUNNER_LINUX || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
+      # fetch-depth 2: o commit do PR é o merge com a base, e HEAD^1 é a base; o diff entre os dois é o que o PR muda.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
       - id: alvo
         name: Conferir se o PR muda código
         env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+          EVENTO: ${{ github.event_name }}
         run: |
-          # PR só de documentação passa sem montar as imagens. Na dúvida (API fora, workflow_dispatch), monta.
+          # PR só de documentação passa sem montar as imagens. Na dúvida (sem a base, workflow_dispatch), monta.
           codigo=true
-          if [ -n "$PR" ]; then
-            arquivos="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' || true)"
-            if [ -n "$arquivos" ] && ! grep -qvE '(\.md$|^docs/|^LICENSE$|^\.github/(pull_request_template\.md|CODEOWNERS)$)' <<< "$arquivos"; then
-              codigo=false
-              echo "Só documentação: imagens não montadas."
-            fi
+          if [ "$EVENTO" = pull_request ] && arquivos="$(git diff --name-only HEAD^1 HEAD)" && [ -n "$arquivos" ] \
+             && ! grep -qvE '(\.md$|^docs/|^LICENSE$|^\.github/(pull_request_template\.md|CODEOWNERS)$)' <<< "$arquivos"; then
+            codigo=false
+            echo "Só documentação: imagens não montadas."
           fi
           echo "codigo=$codigo" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v7
-        if: steps.alvo.outputs.codigo == 'true'
-        with:
-          persist-credentials: false
       - name: Montar as imagens
         if: steps.alvo.outputs.codigo == 'true'
         run: |
