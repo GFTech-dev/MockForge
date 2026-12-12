@@ -38,7 +38,9 @@ jobs:
         run: |
           # PR só de documentação passa sem montar as imagens. Na dúvida (sem a base, workflow_dispatch), monta.
           codigo=true
-          if [ "$EVENTO" = pull_request ] && arquivos="$(git diff --name-only HEAD^1 HEAD)" && [ -n "$arquivos" ] \
+          # --no-renames: arquivo movido ou renomeado conta também pelo caminho antigo (código levado para docs/ ou
+          # renomeado para .md não pula o CI).
+          if [ "$EVENTO" = pull_request ] && arquivos="$(git diff --name-only --no-renames HEAD^1 HEAD)" && [ -n "$arquivos" ] \
              && ! grep -qvE '(\.md$|^docs/|^LICENSE$|^\.github/(pull_request_template\.md|CODEOWNERS)$)' <<< "$arquivos"; then
             codigo=false
             echo "Só documentação: imagens não montadas."
