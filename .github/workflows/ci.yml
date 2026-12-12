@@ -2,20 +2,53 @@ name: ci
 
 on:
   pull_request:
-  push:
-    branches: [develop, release, main]
+    # ready_for_review: o PR que sai de rascunho roda o check (em rascunho o job é pulado).
+    types: [opened, synchronize, reopened, ready_for_review]
+  # Para rodar à mão numa branch (ex.: conferir depois de trocar a imagem base).
+  workflow_dispatch:
+  # Sem "push": as proteções exigem o PR atualizado com a base (strict), então o run do push repetiria o do PR; e o
+  # build.yml já monta as imagens no push em develop e release.
 
 permissions:
   contents: read
+  pull-requests: read # o primeiro passo lista os arquivos do PR
+
+# Um push novo no PR cancela a execução anterior: o check só vale para o último commit.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  # Gerado pelo Pilar na importação: o check "ci" é o que as proteções de develop e release exigem. Troque pelos
-  # testes do time quando quiser; o nome do job precisa continuar "ci".
+  # Gerado pelo Pilar na importação: o check "ci" é o que as proteções de develop, release e main exigem. Troque pelos
+  # testes do time quando quiser; o nome do job precisa continuar "ci" e ele precisa rodar em todo PR (por isso o
+  # filtro de documentação fica dentro do job, e não em "paths" no gatilho, que deixaria o check pendente).
   ci:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ${{ fromJSON(vars.RUNNER_CI || '"ubuntu-latest"') }}
+    timeout-minutes: 15
     steps:
+      - id: alvo
+        name: Conferir se o PR muda código
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          # PR só de documentação passa sem montar as imagens. Na dúvida (API fora, workflow_dispatch), monta.
+          codigo=true
+          if [ -n "$PR" ]; then
+            arquivos="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' || true)"
+            if [ -n "$arquivos" ] && ! grep -qvE '(\.md$|^docs/|^LICENSE$|^\.github/(pull_request_template\.md|CODEOWNERS)$)' <<< "$arquivos"; then
+              codigo=false
+              echo "Só documentação: imagens não montadas."
+            fi
+          fi
+          echo "codigo=$codigo" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
+        if: steps.alvo.outputs.codigo == 'true'
+        with:
+          persist-credentials: false
       - name: Montar as imagens
+        if: steps.alvo.outputs.codigo == 'true'
         run: |
           # Dockerfile com "# contexto: raiz" é montado a partir da raiz; os demais, da pasta do app.
           for app in web; do
