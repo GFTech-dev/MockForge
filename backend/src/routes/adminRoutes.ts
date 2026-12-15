@@ -2,10 +2,27 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { randomBytes, randomUUID } from 'crypto';
 import { getDb, type Db } from '../db/database';
-import { generateMockFromTemplate, parseUserSchema, extractFieldsFromSchema } from '../engine/mockGenerator';
+import {
+  extractFieldsFromSchema,
+  generateMockFromTemplate,
+  MAX_GENERATED_VALUES,
+  newGenerationBudget,
+  parseUserSchema,
+  TemplateTooLargeError
+} from '../engine/mockGenerator';
 import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
 import { passwordClosed } from '../auth/sso';
+import { issueSession, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS } from '../auth/session';
+import { perClientMax } from '../rateLimit';
+import {
+  accountLocked,
+  clearAccountFailures,
+  clearFailures,
+  lockedFor,
+  recordAccountFailure,
+  recordFailure
+} from '../auth/loginThrottle';
 import {
   apiKeyBody,
   changePasswordBody,
@@ -23,10 +40,7 @@ import {
 } from '../validation';
 
 const MAX_ENDPOINT_VERSIONS = 20;
-export const SESSION_COOKIE = 'mf_session';
-const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
-const MAX_FAILED_LOGINS = 5;
-const LOCK_MINUTES = 15;
+export { SESSION_COOKIE };
 
 // Hash fixo usado para gastar o mesmo tempo quando o e-mail não existe (evita descobrir e-mails pelo tempo de resposta).
 const DUMMY_HASH = bcrypt.hashSync(randomBytes(16).toString('hex'), 10);
@@ -86,45 +100,36 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
 
   // ---------- 1. Autenticação ----------
   fastify.post('/_admin/auth/login', {
-    config: { rateLimit: { max: 10, timeWindow: '1 minute' } }
+    config: { rateLimit: { max: perClientMax(10), timeWindow: '1 minute' } }
   }, async (request, reply) => {
     if (passwordClosed()) return reply.status(403).send({ error: 'Entre pelo SSO.' });
     const body = parseOr400(loginBody, request.body, reply);
     if (!body) return;
     const db = await getDb();
 
+    // Duas camadas (ver auth/loginThrottle.ts): bloqueio do par (e-mail, cliente), igual para e-mail existente ou
+    // não, e teto por conta no banco, que não depende do IP. Conta bloqueada responde o mesmo 401 de senha errada.
+    const tooMany = (ms: number) =>
+      reply.status(429).send({ error: `Muitas tentativas de login. Tente de novo em ${Math.ceil(ms / 60_000)} min.` });
+    const locked = lockedFor(body.email, request.ip);
+    if (locked > 0) return tooMany(locked);
+
     const user = await db.get('SELECT * FROM users WHERE email = ?', [body.email]);
-    if (!user) {
-      await bcrypt.compare(body.password, DUMMY_HASH);
+    const usable = user && !accountLocked(user);
+    let passwordOk = false;
+    if (usable) passwordOk = await bcrypt.compare(body.password, user.password);
+    else await bcrypt.compare(body.password, DUMMY_HASH);
+    if (!usable || !passwordOk) {
+      if (usable) await recordAccountFailure(db, user.id);
+      const lockedNow = recordFailure(body.email, request.ip);
+      if (lockedNow > 0) return tooMany(lockedNow);
       return reply.status(401).send({ error: 'Credenciais inválidas.' });
     }
 
-    if (user.lockedUntil && new Date(user.lockedUntil).getTime() > Date.now()) {
-      const minutes = Math.ceil((new Date(user.lockedUntil).getTime() - Date.now()) / 60_000);
-      return reply.status(429).send({ error: `Muitas tentativas de login. Conta bloqueada por mais ${minutes} min.` });
-    }
+    clearFailures(body.email, request.ip);
+    if (user.failedLoginAttempts || user.lockedUntil) await clearAccountFailures(db, user.id);
 
-    if (!(await bcrypt.compare(body.password, user.password))) {
-      const attempts = (user.failedLoginAttempts || 0) + 1;
-      if (attempts >= MAX_FAILED_LOGINS) {
-        const until = new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString();
-        await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = ? WHERE id = ?', [until, user.id]);
-        return reply.status(429).send({ error: `Muitas tentativas de login. Conta bloqueada por ${LOCK_MINUTES} min.` });
-      }
-      await db.run('UPDATE users SET failedLoginAttempts = ? WHERE id = ?', [attempts, user.id]);
-      return reply.status(401).send({ error: 'Credenciais inválidas.' });
-    }
-
-    await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
-
-    const token = fastify.jwt.sign({ id: user.id, email: user.email, name: user.name, role: user.role }, { expiresIn: '7d' });
-    reply.setCookie(SESSION_COOKIE, token, {
-      path: '/_admin',
-      httpOnly: true,
-      sameSite: 'strict',
-      secure: isSecureRequest(request, opts.cookieSecure),
-      maxAge: SESSION_MAX_AGE_SECONDS
-    });
+    issueSession(fastify, reply, user, { secure: isSecureRequest(request, opts.cookieSecure), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.password });
 
     return reply.send({
       user: { id: user.id, name: user.name, email: user.email, role: user.role, createdAt: user.createdAt },
@@ -133,6 +138,15 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
   });
 
   fastify.post('/_admin/auth/logout', async (request, reply) => {
+    // Sair invalida o token (inclusive cópias dele): sobe a versão das sessões do usuário. Só conta se o token
+    // ainda for o atual, para um token antigo não derrubar as sessões novas.
+    try {
+      await request.jwtVerify();
+      const db = await getDb();
+      await db.run('UPDATE users SET tokenVersion = tokenVersion + 1 WHERE id = ? AND tokenVersion = ?', [request.user.id, Number(request.user.tv ?? 0)]);
+    } catch {
+      // sem sessão válida: só limpa o cookie
+    }
     reply.clearCookie(SESSION_COOKIE, { path: '/_admin', httpOnly: true, sameSite: 'strict', secure: isSecureRequest(request, opts.cookieSecure) });
     return reply.send({ success: true });
   });
@@ -154,7 +168,10 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
       return reply.status(400).send({ error: 'Senha atual incorreta.' });
     }
 
-    await db.run('UPDATE users SET password = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [await bcrypt.hash(body.newPassword, 10), user.id]);
+    // A troca derruba as outras sessões (tokenVersion) e emite um token novo para esta.
+    await db.run('UPDATE users SET password = ?, tokenVersion = tokenVersion + 1, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [await bcrypt.hash(body.newPassword, 10), user.id]);
+    const updated = await db.get('SELECT id, email, name, role, tokenVersion FROM users WHERE id = ?', [user.id]);
+    issueSession(fastify, reply, updated, { secure: isSecureRequest(request, opts.cookieSecure), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.password });
     return reply.send({ success: true, message: 'Senha alterada com sucesso.' });
   });
 
@@ -230,16 +247,18 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
       return reply.status(400).send({ error: 'Não é possível excluir o único workspace restante no sistema.' });
     }
 
+    // Numa transação só: uma falha no meio não deixa o workspace pela metade.
     const endpointIds = (await db.all<{ id: string }>('SELECT id FROM endpoints WHERE workspaceId = ?', [id])).map((e) => e.id);
-    for (const epId of endpointIds) {
-      await db.run('DELETE FROM records WHERE endpointId = ?', [epId]);
-      await db.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [epId]);
-      await db.run('DELETE FROM request_logs WHERE endpointId = ?', [epId]);
-      forgetRoute(epId);
-    }
-    await db.run('DELETE FROM endpoints WHERE workspaceId = ?', [id]);
-    await db.run('DELETE FROM workspace_members WHERE workspaceId = ?', [id]);
-    await db.run('DELETE FROM workspaces WHERE id = ?', [id]);
+    const ofWorkspace = 'SELECT id FROM endpoints WHERE workspaceId = ?';
+    await db.transaction(async (tx) => {
+      await tx.run(`DELETE FROM records WHERE endpointId IN (${ofWorkspace})`, [id]);
+      await tx.run(`DELETE FROM endpoint_versions WHERE endpointId IN (${ofWorkspace})`, [id]);
+      await tx.run(`DELETE FROM request_logs WHERE endpointId IN (${ofWorkspace})`, [id]);
+      await tx.run('DELETE FROM endpoints WHERE workspaceId = ?', [id]);
+      await tx.run('DELETE FROM workspace_members WHERE workspaceId = ?', [id]);
+      await tx.run('DELETE FROM workspaces WHERE id = ?', [id]);
+    });
+    endpointIds.forEach(forgetRoute);
     return reply.send({ success: true, message: 'Workspace excluído com sucesso.' });
   });
 
@@ -341,9 +360,12 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const { id } = request.params as { id: string };
     if (!(await loadEndpointWithAccess(request, reply, id))) return;
     const db = await getDb();
-    await db.run('DELETE FROM records WHERE endpointId = ?', [id]);
-    await db.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [id]);
-    await db.run('DELETE FROM endpoints WHERE id = ?', [id]);
+    await db.transaction(async (tx) => {
+      await tx.run('DELETE FROM records WHERE endpointId = ?', [id]);
+      await tx.run('DELETE FROM endpoint_versions WHERE endpointId = ?', [id]);
+      await tx.run('DELETE FROM request_logs WHERE endpointId = ?', [id]); // os logs não têm chave estrangeira
+      await tx.run('DELETE FROM endpoints WHERE id = ?', [id]);
+    });
     forgetRoute(id);
     return reply.send({ success: true, message: 'Endpoint removido.' });
   });
@@ -502,10 +524,17 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const parsed = parseUserSchema(body.schema);
     const overrides = typeof body.fieldOverrides === 'string' ? parseUserSchema(body.fieldOverrides) : body.fieldOverrides ?? {};
 
-    if (body.count > 1) {
-      return reply.send(Array.from({ length: body.count }, () => generateMockFromTemplate(parsed, overrides)));
+    // Um orçamento só para todas as cópias do preview (até 100): o total de valores gerados fica limitado.
+    const budget = newGenerationBudget(MAX_GENERATED_VALUES * 5);
+    try {
+      if (body.count > 1) {
+        return reply.send(Array.from({ length: body.count }, () => generateMockFromTemplate(parsed, overrides, '', budget)));
+      }
+      return reply.send(generateMockFromTemplate(parsed, overrides, '', budget));
+    } catch (err) {
+      if (err instanceof TemplateTooLargeError) return reply.status(422).send({ error: err.message });
+      throw err;
     }
-    return reply.send(generateMockFromTemplate(parsed, overrides));
   });
 
   // ---------- 6. Telemetria ----------

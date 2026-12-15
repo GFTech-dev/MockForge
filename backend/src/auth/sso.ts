@@ -1,7 +1,9 @@
 import { FastifyInstance, FastifyRequest } from 'fastify';
 import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify, type JsonWebKeyInput } from 'crypto';
 import { getDb } from '../db/database';
-import { SESSION_COOKIE } from '../routes/adminRoutes';
+import { issueSession, SESSION_MAX_AGE_SECONDS } from './session';
+import { clearAccountFailures, clearFailures } from './loginThrottle';
+import { perClientMax } from '../rateLimit';
 
 /**
  * Entrar no painel pelo SSO da casa (Zitadel, OIDC com código e PKCE), ao lado do e-mail e senha.
@@ -58,7 +60,8 @@ interface Discovery {
 let cache: { issuer: string; doc: Discovery; keys: Jwk[]; at: number } | null = null;
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const r = await fetch(url, init);
+  // Provedor lento não segura o login por minutos: desiste em 10 s (o retorno cai em "?sso_erro=sso").
+  const r = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error(`sso: ${new URL(url).pathname} ${r.status}`);
   return (await r.json()) as T;
 }
@@ -139,7 +142,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     return { enabled: !!cfg, only: cfg?.only === true };
   });
 
-  fastify.get('/_admin/auth/sso/start', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
+  fastify.get('/_admin/auth/sso/start', { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } }, async (request, reply) => {
     const cfg = ssoConfig();
     if (!cfg) return reply.status(404).send({ error: 'SSO desligado.' });
     let doc: Discovery;
@@ -168,7 +171,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     return reply.redirect(url.toString());
   });
 
-  fastify.get('/_admin/auth/sso/callback', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (request, reply) => {
+  fastify.get('/_admin/auth/sso/callback', { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } }, async (request, reply) => {
     const cfg = ssoConfig();
     if (!cfg) return reply.status(404).send({ error: 'SSO desligado.' });
     const back = (erro: string) => {
@@ -215,11 +218,11 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     const db = await getDb();
     const user = await db.get('SELECT * FROM users WHERE lower(email) = ?', [email]);
     if (!user) return back('sem-conta');
-    await db.run('UPDATE users SET failedLoginAttempts = 0, lockedUntil = NULL WHERE id = ?', [user.id]);
+    await clearAccountFailures(db, user.id); // o SSO desbloqueia o login por senha da conta
+    clearFailures(user.email);
 
-    const token = fastify.jwt.sign({ id: user.id, email: user.email, name: user.name, role: user.role }, { expiresIn: '7d' });
     reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });
-    reply.setCookie(SESSION_COOKIE, token, { path: '/_admin', httpOnly: true, sameSite: 'strict', secure: secure(request), maxAge: 7 * 24 * 60 * 60 });
+    issueSession(fastify, reply, user, { secure: secure(request), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.sso });
     return reply.redirect(`${cfg.publicUrl}/`);
   });
 }

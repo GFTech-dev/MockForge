@@ -104,7 +104,13 @@ async function bootstrapFirstAdmin(db: Db) {
     console.warn('⚠️  ADMIN_PASSWORD tem menos de 8 caracteres e foi ignorada; uma senha aleatória foi gerada.');
   }
 
-  const adminEmail = 'admin@mockforge.com';
+  // ADMIN_EMAIL define o e-mail do primeiro administrador (de preferência o mesmo do SSO); sem ela, o padrão.
+  const emailFromEnv = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const emailValid = Boolean(emailFromEnv && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFromEnv) && emailFromEnv.length <= 255);
+  if (emailFromEnv && !emailValid) {
+    console.warn('⚠️  ADMIN_EMAIL não é um e-mail válido e foi ignorada; usando admin@mockforge.com.');
+  }
+  const adminEmail = emailValid ? emailFromEnv! : 'admin@mockforge.com';
   const adminId = randomUUID();
   await db.run('INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)', [
     adminId, 'Administrador', adminEmail, await bcrypt.hash(password, 10), 'admin'

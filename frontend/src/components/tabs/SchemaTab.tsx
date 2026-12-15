@@ -1,4 +1,4 @@
-import Editor from '@monaco-editor/react';
+import Editor from '../CodeEditor';
 import { Code2, RotateCcw, Zap } from 'lucide-react';
 
 interface Props {

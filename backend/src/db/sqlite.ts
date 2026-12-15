@@ -181,5 +181,9 @@ export async function createSchema(db: Db) {
   await addColumnIfMissing(db, 'records', 'scopeKey', "TEXT NOT NULL DEFAULT ''");
   await addColumnIfMissing(db, 'users', 'failedLoginAttempts', 'INTEGER NOT NULL DEFAULT 0');
   await addColumnIfMissing(db, 'users', 'lockedUntil', 'TEXT');
+  await addColumnIfMissing(db, 'users', 'tokenVersion', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing(db, 'users', 'failedLoginSince', 'TEXT');
   await db.exec('CREATE INDEX IF NOT EXISTS idx_records_lookup ON records(endpointId, scopeKey, recordId)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_request_logs_endpoint_time ON request_logs(endpointId, timestamp DESC)');
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_endpoints_workspace ON endpoints(workspaceId)');
 }

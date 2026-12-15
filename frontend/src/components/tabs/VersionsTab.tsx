@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Clock, RotateCcw } from 'lucide-react';
 import { apiFetch, errorMessage } from '../../api';
+import { formatDbDateTime } from '../../lib/dates';
 import type { Endpoint, EndpointVersion } from '../../types';
 import { useFeedback } from '../Feedback';
 
@@ -80,7 +81,7 @@ export function VersionsTab({ endpoint, hasUnsavedChanges, onRestored }: Props) 
               versions.map((v) => (
                 <tr key={v.id}>
                   <td className="font-mono">#{v.version}</td>
-                  <td className="font-mono">{new Date(v.changedAt).toLocaleString('pt-BR')}</td>
+                  <td className="font-mono">{formatDbDateTime(v.changedAt)}</td>
                   <td>{v.changedByName || '—'}</td>
                   <td className="cell-right">
                     <button className="btn-secondary btn-sm" onClick={() => restore(v)}>

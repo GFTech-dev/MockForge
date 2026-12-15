@@ -96,7 +96,7 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="admin@mockforge.com"
+                placeholder="voce@empresa.com"
                 className="login-input"
               />
             </div>

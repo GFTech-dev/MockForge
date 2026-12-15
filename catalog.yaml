@@ -1,0 +1,40 @@
+# Metadados do serviço para o portal do Pilar. Gerado na criação; o Pilar lê este arquivo a cada push em develop.
+apiVersion: pilar.dev/v1
+kind: Service
+metadata:
+  id: 01a262e3-b318-754f-b3f0-a1c6f0985c18
+  name: mockforge
+
+  description: "Mocks de API com dados realistas"
+
+spec:
+  template: nextjs-web@2.8.3
+
+  image: ghcr.io/gftech-dev/mockforge
+  components:
+
+
+    - web
+
+
+
+    - postgres
+
+
+
+  params:
+
+    produto: "mockforge"
+
+    cor: ""
+
+    tema: "sistema"
+
+    modo: "automatico"
+
+    logo_url: ""
+
+    paginas_legais: "false"
+
+    node: "lts"
+

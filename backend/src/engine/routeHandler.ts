@@ -1,8 +1,9 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../db/database';
-import { generateMockFromTemplate, parseUserSchema } from './mockGenerator';
+import { generateMockFromTemplate, parseUserSchema, TemplateTooLargeError } from './mockGenerator';
 import { findBestMatch, describeStatefulTarget } from './routeMatcher';
 import { randomUUID, timingSafeEqual } from 'crypto';
+import { isAllowedResponseHeader } from '../validation';
 
 function parseJsonObject(text: string | null | undefined): Record<string, any> {
   if (!text) return {};
@@ -33,13 +34,23 @@ function scopeKeyOf(scope: Record<string, string>): string {
   return keys.length ? JSON.stringify(keys.map((k) => [k, scope[k]])) : '';
 }
 
+/**
+ * CSP de toda resposta do motor (inclusive 401/404/erro simulado). Os mocks saem no mesmo host do painel: com
+ * `sandbox` o navegador trata a resposta como origem opaca e sem scripts, então um mock com HTML/JS não alcança o
+ * /_admin com o cookie da sessão. Sobrescreve a CSP do painel, que o helmet aplica antes.
+ */
+export const MOCK_CSP = "sandbox; default-src 'none'; frame-ancestors 'none'";
+
 export async function handleMockRequest(request: FastifyRequest, reply: FastifyReply) {
+  reply.header('Content-Security-Policy', MOCK_CSP);
+  reply.header('X-Content-Type-Options', 'nosniff');
   const db = await getDb();
   const reqMethod = request.method.toUpperCase();
   const url = new URL(request.url, 'http://mockforge.local');
   const pathname = url.pathname;
 
-  const allEndpoints = await db.all('SELECT * FROM endpoints');
+  // Ordem fixa: no empate de pontuação vence sempre o mock mais antigo (antes dependia da ordem do banco).
+  const allEndpoints = await db.all('SELECT * FROM endpoints ORDER BY createdAt ASC, id ASC');
 
   // Se a requisição traz uma API key, workspaces com essa chave ganham o desempate em rotas iguais.
   const apiKey = providedApiKey(request);
@@ -49,21 +60,24 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     owners.forEach((w) => preferred.add(w.id));
   }
 
-  const match = findBestMatch(allEndpoints, reqMethod, pathname, url.searchParams, preferred);
-  if (!match) {
-    return reply.status(404).send({
+  const notFound = () =>
+    reply.status(404).send({
       error: 'Mock Endpoint Not Found',
       message: `Nenhum mock configurado para [${reqMethod}] ${pathname}. Acesse o painel do MockForge para cadastrar esta rota.`,
       path: pathname,
       method: reqMethod
     });
-  }
+
+  const match = findBestMatch(allEndpoints, reqMethod, pathname, url.searchParams, preferred);
+  if (!match) return notFound();
 
   const endpoint = match.endpoint;
 
-  // Workspace protegido por API key
+  // Workspace protegido por API key. Mock cujo workspace não existe mais (órfão) não é servido: sem o workspace
+  // não há como conferir a chave de API que o protegia.
   const workspace = await db.get<{ apiKey: string | null }>('SELECT apiKey FROM workspaces WHERE id = ?', [endpoint.workspaceId]);
-  if (workspace?.apiKey && !(apiKey && safeEqual(apiKey, workspace.apiKey))) {
+  if (!workspace) return notFound();
+  if (workspace.apiKey && !(apiKey && safeEqual(apiKey, workspace.apiKey))) {
     return reply.status(401).send({
       error: 'Unauthorized',
       message: 'Este endpoint pertence a um Workspace protegido. Uma chave de API válida é necessária (X-Api-Key ou Authorization: Bearer).'
@@ -92,10 +106,11 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     });
   }
 
-  const customHeaders = parseJsonObject(endpoint.responseHeaders);
+  // Filtra também na leitura: cabeçalhos gravados antes da lista de proibidos existir não chegam à resposta.
+  const customHeaders = Object.entries(parseJsonObject(endpoint.responseHeaders)).filter(([name, value]) => isAllowedResponseHeader(name, String(value)));
   const send = async (status: number, body?: unknown) => {
     await logRequest(status);
-    for (const [name, value] of Object.entries(customHeaders)) {
+    for (const [name, value] of customHeaders) {
       reply.header(name, String(value));
     }
     reply.status(status);
@@ -115,8 +130,20 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     return send(endpoint.statusCode, staticBody);
   }
 
+  // Modelo que pediria valores demais: responde um erro claro em vez de travar o processo.
+  const tooLarge = (err: unknown) => {
+    if (!(err instanceof TemplateTooLargeError)) throw err;
+    return send(500, { error: 'Mock Generation Error', message: err.message });
+  };
+
   if (endpoint.mode !== 'stateful') {
-    return send(endpoint.statusCode, generateMockFromTemplate(schemaObj, fieldOverrides));
+    let generated: unknown;
+    try {
+      generated = generateMockFromTemplate(schemaObj, fieldOverrides);
+    } catch (err) {
+      return tooLarge(err);
+    }
+    return send(endpoint.statusCode, generated);
   }
 
   // ---------- MODO STATEFUL ----------
@@ -159,9 +186,14 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
       return send(200, rows.map((r) => JSON.parse(r.data)));
     }
     // Coleção vazia: gera uma massa inicial de 5 itens e a persiste.
+    let generated: any[];
+    try {
+      generated = Array.from({ length: 5 }, () => generateMockFromTemplate(itemTemplate, fieldOverrides));
+    } catch (err) {
+      return tooLarge(err);
+    }
     const items: any[] = [];
-    for (let i = 0; i < 5; i++) {
-      const item = generateMockFromTemplate(itemTemplate, fieldOverrides);
+    for (const item of generated) {
       if (item.id === undefined || item.id === null) item.id = randomUUID();
       await db.run('INSERT INTO records (id, endpointId, scopeKey, recordId, data) VALUES (?, ?, ?, ?, ?)', [
         randomUUID(), endpoint.id, scopeKey, String(item.id), JSON.stringify(item)
