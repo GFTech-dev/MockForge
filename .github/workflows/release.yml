@@ -3,38 +3,61 @@ name: release
 on:
   push:
     tags: ["v*.*.*"]
+  # Refaz as imagens X.Y.Z de uma release que já existe (ex.: um app ficou sem a imagem da versão): roda o workflow da
+  # branch escolhida sobre o commit da tag informada.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag da release (vX.Y.Z)
+        required: true
 
 permissions:
   contents: write
   packages: write
+  # O anchore/sbom-action sobe o SBOM como artefato e o baixa de volta para anexá-lo à GitHub Release.
+  actions: read
 
 jobs:
   # A tag vX.Y.Z é criada pelo Pilar ("Fechar release") no commit de uma rc. Sem rebuild: a imagem desse commit
   # (sha-<sha>) é copiada para X.Y.Z pelo digest, e o SBOM vai anexado à GitHub Release que o Pilar publicou.
+  # Um job só, um passo por app do serviço (antes, uma matriz fixa api/web/worker cobrava um job até de app que não
+  # existe). Todas as imagens são copiadas antes dos SBOMs: uma falha no SBOM não deixa app sem a imagem da versão.
   promote-images:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        app: [api, web, worker]
+    runs-on: ${{ github.actor != 'dependabot[bot]' && vars.RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-      - id: check
-        run: if [ -f "apps/${{ matrix.app }}/Dockerfile" ]; then echo "exists=true" >> "$GITHUB_OUTPUT"; fi
       - uses: imjasonh/setup-crane@v0.7
-        if: steps.check.outputs.exists == 'true'
-      - id: copy
-        if: steps.check.outputs.exists == 'true'
+      - name: Login no GHCR
+        id: versao
         env:
-          IMAGE: ${{ vars.IMAGE_NAME }}-${{ matrix.app }}
-          VERSION: ${{ github.ref_name }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | crane auth login ghcr.io -u "${{ github.actor }}" --password-stdin
-          crane copy "$IMAGE:sha-${SHA:0:12}" "$IMAGE:${VERSION#v}"
-          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
-      - uses: anchore/sbom-action@v0
-        if: steps.check.outputs.exists == 'true'
+          echo "$TOKEN" | crane auth login ghcr.io -u "$ACTOR" --password-stdin
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Tag inválida: $TAG (use vX.Y.Z)"; exit 1; }
+            # Tag anotada: a linha ^{} traz o commit; tag leve: a única linha já é o commit.
+            SHA=$(git ls-remote "https://x-access-token:$TOKEN@github.com/$REPO.git" "refs/tags/$TAG" "refs/tags/$TAG^{}" | sort -k2 | tail -1 | cut -f1)
+            [ -n "$SHA" ] || { echo "::error::A tag $TAG não existe"; exit 1; }
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Imagem web
+        env:
+          IMAGE: ${{ vars.IMAGE_NAME }}-web
+          VERSION: ${{ steps.versao.outputs.version }}
+          SHA: ${{ steps.versao.outputs.sha }}
+        run: crane copy "$IMAGE:sha-${SHA:0:12}" "$IMAGE:$VERSION"
+
+
+      - name: SBOM web
+        uses: anchore/sbom-action@v0
         with:
-          image: ${{ vars.IMAGE_NAME }}-${{ matrix.app }}:${{ steps.copy.outputs.version }}
-          artifact-name: sbom-${{ matrix.app }}.spdx.json
-          upload-release-assets: true
+          image: ${{ vars.IMAGE_NAME }}-web:${{ steps.versao.outputs.version }}
+          artifact-name: sbom-web.spdx.json
+          upload-release-assets: ${{ github.event_name == 'push' }}
+
