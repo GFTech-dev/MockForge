@@ -6,6 +6,8 @@ export interface SessionUser {
   email: string;
   name: string;
   role: 'admin' | 'user' | string;
+  /** Versão das sessões do usuário no momento do login (users.tokenVersion). */
+  tv?: number;
 }
 
 declare module '@fastify/jwt' {

@@ -7,4 +7,3 @@ data
 **/*.log
 **/.env
 **/.env.*
-backend/test

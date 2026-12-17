@@ -2,6 +2,7 @@ import { useState, useEffect, type CSSProperties, type FormEvent } from 'react';
 import { X, Users, Key, Building, Plus, Trash2, Shield, Eye, EyeOff } from 'lucide-react';
 import type { ConfirmOptions } from './components/Feedback';
 import type { User, Workspace } from './types';
+import { parseDbDate } from './lib/dates';
 
 interface Member {
   id: string;
@@ -28,9 +29,8 @@ const ROLE_LABELS: Record<string, string> = { admin: 'Administrador', user: 'Usu
 
 const formatDate = (value?: string) => {
   if (!value) return '—';
-  // O SQLite grava "AAAA-MM-DD HH:MM:SS" em UTC, sem fuso.
-  const date = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : `${value.replace(' ', 'T')}Z`);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
+  const date = parseDbDate(value);
+  return date ? date.toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' }) : value;
 };
 
 export function Settings({ user, initialTab = 'profile', onClose, apiFetch, showNotification, setConfirmDialog, onWorkspacesChange }: SettingsProps) {

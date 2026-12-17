@@ -1,0 +1,45 @@
+name: build
+
+on:
+  push:
+    branches: [develop, release, "hotfix/*"]
+  # Monta todas as imagens do commit, mesmo sem mudança (ex.: um build anterior falhou e o push seguinte não tocou
+  # aquele app). Só em develop, release e hotfix/*.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+  # Assinatura sem chave (cosign keyless): o certificado sai do OIDC do GitHub Actions para ESTE workflow
+  # (<repo>/.github/workflows/build.yml), que é a identidade que o kargo/signature.yaml do GitOps confere. Por isso a
+  # montagem é uma ação composta, que roda dentro deste job, e não um workflow reutilizável.
+  id-token: write
+
+# Sem "concurrency" de propósito: em develop cada push monta só o que mudou nele, e um run pendente cancelado perderia
+# essa mudança.
+
+jobs:
+  # Uma imagem por app em apps/<app>, publicada como ${IMAGE_NAME}-<app>. O Kargo detecta a tag nova e promove o
+  # mesmo artefato entre ambientes; main nunca é compilada (produção recebe a imagem que passou por homologação).
+  #   develop -> dev-<sha>, só dos apps que mudaram no push (Warehouse "develop", ambiente dev)
+  #   release -> X.Y.Z-rc.<n>, todos os apps (Warehouse "release", homologação e produção)
+  #   hotfix/X.Y.Z -> X.Y.Z-rc.<n>, todos os apps (mesmo Warehouse; o Pilar leva a staging quando pedido no portal)
+  #   sempre  -> sha-<sha> (o release.yml copia esta para X.Y.Z quando a versão é fechada)
+  images:
+    runs-on: ${{ github.actor != 'dependabot[bot]' && vars.RUNNER_LINUX || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Histórico inteiro: as tags vX.Y.Z (versão da rc) e o diff do push em develop.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Imagem web
+        uses: ./.github/actions/servico-imagem
+        with:
+          app: web
+          image-name: ${{ vars.IMAGE_NAME }}
+          service-id: ${{ vars.SERVICE_ID }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+

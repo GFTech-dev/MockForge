@@ -5,6 +5,7 @@ import { getDb } from '../db/database';
 import { buildOpenApiSpec } from '../engine/openapiGenerator';
 import { requireWorkspaceAccess } from '../auth/access';
 import { addMemberBody, parseOr400, resetPasswordBody } from '../validation';
+import { clearFailures } from '../auth/loginThrottle';
 
 export async function workspaceRoutes(fastify: FastifyInstance) {
   const auth = { preHandler: [fastify.authenticate] };
@@ -82,10 +83,13 @@ export async function workspaceRoutes(fastify: FastifyInstance) {
     const db = await getDb();
 
     const result = await db.run(
-      'UPDATE users SET password = ?, failedLoginAttempts = 0, lockedUntil = NULL, updatedAt = CURRENT_TIMESTAMP WHERE id = ?',
+      // tokenVersion + 1: as sessões abertas do usuário caem junto com a senha antiga.
+      'UPDATE users SET password = ?, failedLoginAttempts = 0, failedLoginSince = NULL, lockedUntil = NULL, tokenVersion = tokenVersion + 1, updatedAt = CURRENT_TIMESTAMP WHERE id = ?',
       [await bcrypt.hash(body.newPassword, 10), id]
     );
     if (result.changes === 0) return reply.status(404).send({ error: 'Usuário não encontrado.' });
+    const target = await db.get<{ email: string }>('SELECT email FROM users WHERE id = ?', [id]);
+    if (target) clearFailures(target.email); // desbloqueia o login do usuário em todos os IPs
     return reply.send({ success: true, message: 'Senha do usuário atualizada com sucesso.' });
   });
 }

@@ -21,9 +21,16 @@ export async function startApp(): Promise<FastifyInstance> {
   return app;
 }
 
-/** Faz login e devolve o header Cookie da sessão. */
+let loginCount = 0;
+
+/**
+ * Faz login e devolve o header Cookie da sessão. Cada chamada vem de um IP diferente, para os testes não
+ * esbarrarem no limite de logins por IP (10/min).
+ */
 export async function login(app: FastifyInstance, email: string, password: string): Promise<string> {
-  const res = await app.inject({ method: 'POST', url: '/_admin/auth/login', payload: { email, password } });
+  loginCount++;
+  const remoteAddress = `10.99.${loginCount >> 8}.${loginCount & 255}`;
+  const res = await app.inject({ method: 'POST', url: '/_admin/auth/login', payload: { email, password }, remoteAddress });
   if (res.statusCode !== 200) throw new Error(`login falhou (${res.statusCode}): ${res.body}`);
   const cookie = res.cookies.find((c) => c.name === 'mf_session');
   if (!cookie) throw new Error('login não devolveu o cookie de sessão');

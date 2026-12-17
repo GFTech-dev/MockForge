@@ -1,0 +1,136 @@
+# Ação composta do build.yml dos serviços gerados pelo Pilar: monta, publica, assina e atesta a imagem de apps/<app>.
+# Os serviços da organização usam GFTech-dev/Pilar/.github/actions/servico-imagem@ci-v1; mudança que quebre quem chama
+# pede tag nova (ci-v2). Os demais (outra organização, repositório importado, que pode ser público) recebem uma cópia
+# em .github/actions/servico-imagem/, que vem de src/Pilar.Workflows/TemplateFiles/_common/dot-github/actions/: os dois
+# arquivos são idênticos (CiActionsTests).
+#
+# Roda dentro do job do build.yml do serviço (não é workflow reutilizável): a assinatura keyless continua com a
+# identidade <repo>/.github/workflows/build.yml@refs/heads/<branch>, que é o que o kargo/signature.yaml confere.
+#
+# Tags: develop -> dev-<sha>; release -> X.Y.Z-rc.<n> (próxima minor depois da última vX.Y.Z; a versão final é
+# escolhida no "Fechar release"); hotfix/X.Y.Z -> X.Y.Z-rc.<n>; sempre sha-<sha> (o release.yml copia essa para X.Y.Z).
+name: servico-imagem
+description: Monta, publica, assina e atesta a imagem de apps/<app>. Em develop, só quando o app mudou no push.
+inputs:
+  app:
+    description: api, web ou worker (pasta apps/<app> com o Dockerfile).
+    required: true
+  image-name:
+    description: vars.IMAGE_NAME do chamador (ghcr.io/<org>/<serviço>); a imagem é <image-name>-<app>.
+    required: true
+  service-id:
+    description: vars.SERVICE_ID do chamador (rótulo dev.pilar.service-id).
+    default: ""
+  token:
+    description: github.token do chamador, para o push no GHCR (ação composta não lê secrets).
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: v
+      shell: bash
+      env:
+        APP: ${{ inputs.app }}
+        BRANCH: ${{ github.ref_name }}
+        SHA: ${{ github.sha }}
+        ANTES: ${{ github.event.before }}
+        RUN: ${{ github.run_number }}
+      run: |
+        if [ ! -f "apps/$APP/Dockerfile" ]; then echo "apps/$APP sem Dockerfile: nada a montar."; exit 0; fi
+        case "$BRANCH" in
+          develop|release|hotfix/*) ;;
+          *) echo "::error::Imagens só saem de develop, release e hotfix/* (veio de $BRANCH)."; exit 1 ;;
+        esac
+        # Dockerfile com "# contexto: raiz" é montado a partir da raiz (para enxergar libs/); os demais, da pasta do app.
+        raiz=false; contexto="apps/$APP"
+        if grep -q '^# contexto: raiz' "apps/$APP/Dockerfile"; then raiz=true; contexto=.; fi
+
+        # develop: só o app que mudou neste push (o Warehouse develop escolhe a imagem mais nova de cada app). release e
+        # hotfix/*: sempre todos, porque o Warehouse release e o release.yml precisam da mesma rc e do mesmo sha-<sha>
+        # em todos os apps. Sem um "antes" válido (branch nova, force-push, workflow_dispatch): monta.
+        if [ "$BRANCH" = develop ] && [[ "$ANTES" =~ ^[0-9a-f]{40}$ ]] && [ "$ANTES" != 0000000000000000000000000000000000000000 ] \
+           && git cat-file -e "$ANTES^{commit}" 2>/dev/null; then
+          mudou="$(git diff --no-renames --name-only "$ANTES" "$SHA")"
+          proprio="$(grep -E "^(apps/$APP/|\.github/workflows/build\.yml$|\.github/actions/servico-imagem/)" <<< "$mudou" || true)"
+          resto=""
+          # Contexto raiz: qualquer coisa fora de docs/, tests/, *.md, .github/ e dos outros apps entra na imagem.
+          [ "$raiz" = true ] && resto="$(grep -vE '^(docs/|tests/|\.github/|apps/)|\.md$' <<< "$mudou" || true)"
+          if [ -z "$proprio$resto" ]; then
+            echo "apps/$APP não mudou desde ${ANTES:0:12}: imagem mantida. Para montar mesmo assim, rode o build pelo workflow_dispatch."
+            exit 0
+          fi
+        fi
+
+        short="${SHA:0:12}"
+        if [ "$BRANCH" = develop ]; then
+          tag="dev-$short"
+        elif [[ "$BRANCH" =~ ^hotfix/([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+          # Correção de uma linha antiga: a versão vem do nome da branch criada pelo Pilar.
+          tag="${BASH_REMATCH[1]}-rc.$RUN"
+        else
+          last=$(git tag --list 'v*' --sort=-v:refname | head -n1)
+          IFS=. read -r major minor _ <<< "${last#v}"
+          tag="${major:-0}.$(( ${minor:-0} + 1 )).0-rc.$RUN"
+        fi
+        {
+          echo "montar=true"
+          echo "contexto=$contexto"
+          echo "tag=$tag"
+          echo "short=$short"
+          # Data da imagem = data do commit (SOURCE_DATE_EPOCH e o rótulo created, que senão viria da imagem base):
+          # o Kargo (NewestBuild) ordena por ela.
+          echo "epoch=$(git log -1 --format=%ct "$SHA")"
+          echo "created=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$SHA")"
+        } >> "$GITHUB_OUTPUT"
+    - if: steps.v.outputs.montar == 'true'
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ inputs.token }}
+    # Builder com cache no Actions (type=gha), por app: só as camadas que mudaram são refeitas.
+    - if: steps.v.outputs.montar == 'true'
+      uses: docker/setup-buildx-action@v4
+    - id: push
+      if: steps.v.outputs.montar == 'true'
+      uses: docker/build-push-action@v7
+      env:
+        SOURCE_DATE_EPOCH: ${{ steps.v.outputs.epoch }}
+        # Sem o registro do build como artefato (um *.dockerbuild de 90 dias por build).
+        DOCKER_BUILD_RECORD_UPLOAD: "false"
+      with:
+        context: ${{ steps.v.outputs.contexto }}
+        file: apps/${{ inputs.app }}/Dockerfile
+        push: true
+        # Manifesto simples, como antes do buildx: SBOM e assinatura saem pelo cosign, abaixo.
+        provenance: false
+        tags: |
+          ${{ inputs.image-name }}-${{ inputs.app }}:${{ steps.v.outputs.tag }}
+          ${{ inputs.image-name }}-${{ inputs.app }}:sha-${{ steps.v.outputs.short }}
+        labels: |
+          org.opencontainers.image.created=${{ steps.v.outputs.created }}
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.sha }}
+          dev.pilar.service-id=${{ inputs.service-id }}
+        cache-from: type=gha,scope=${{ inputs.app }}
+        cache-to: type=gha,mode=max,scope=${{ inputs.app }}
+    # Assinatura e SBOM pelo digest: valem para todas as tags dessa imagem (rc e a versão final copiada pelo
+    # release.yml). O Kargo só deixa seguir Freight com assinatura do build.yml do serviço (kargo/signature.yaml).
+    - if: steps.v.outputs.montar == 'true'
+      uses: sigstore/cosign-installer@v3
+    - if: steps.v.outputs.montar == 'true'
+      uses: anchore/sbom-action@v0
+      with:
+        image: ${{ inputs.image-name }}-${{ inputs.app }}@${{ steps.push.outputs.digest }}
+        format: spdx-json
+        output-file: sbom-${{ inputs.app }}.spdx.json
+        upload-artifact: false
+    - name: Assinar a imagem e atestar o SBOM
+      if: steps.v.outputs.montar == 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image-name }}-${{ inputs.app }}@${{ steps.push.outputs.digest }}
+        SBOM: sbom-${{ inputs.app }}.spdx.json
+      run: |
+        cosign sign --yes "$IMAGE"
+        cosign attest --yes --type spdxjson --predicate "$SBOM" "$IMAGE"

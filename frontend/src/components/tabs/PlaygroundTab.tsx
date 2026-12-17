@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import Editor from '@monaco-editor/react';
+import Editor from '../CodeEditor';
 import { Copy, Play } from 'lucide-react';
 import { copyText } from '../../lib/clipboard';
 import { generateSnippet, SNIPPET_LANGUAGES, type SnippetLanguage } from '../../lib/snippets';

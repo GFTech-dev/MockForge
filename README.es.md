@@ -85,10 +85,10 @@ docker run -d \
 ```
 
 > 🔑 **Primer acceso:**
-> - **Correo:** `admin@mockforge.com`
+> - **Correo:** `admin@mockforge.com` (o el valor de `ADMIN_EMAIL`)
 > - **Contraseña:** el valor de `ADMIN_PASSWORD` (mínimo 8 caracteres). Si no se define, MockForge genera una contraseña aleatoria y la muestra **una sola vez** en el log del contenedor (`docker logs mockforge`). No existe contraseña predeterminada.
 >
-> Otras variables: `JWT_SECRET` (secreto de sesión; si falta, se genera y guarda en `data/.jwt-secret`), `ALLOWED_ORIGIN` (orígenes permitidos para `/_admin`), `COOKIE_SECURE=true` (detrás de HTTPS), `TRUST_PROXY=true` (detrás de proxy inverso).
+> Otras variables: `JWT_SECRET` (secreto de sesión; si falta, se genera y guarda en `data/.jwt-secret`), `ALLOWED_ORIGIN` (orígenes permitidos para `/_admin`), `COOKIE_SECURE=true` (detrás de HTTPS), `TRUST_PROXY` (redes cuyo `X-Forwarded-For` se acepta: vacío o `true` = loopback y `10.42.0.0/16`, la red de pods del k3s; `false` = ninguna; o una lista de IPs/CIDRs).
 > Inicio de sesión por el SSO de la empresa (opcional, OIDC/Zitadel): `PUBLIC_URL`, `SSO_ISSUER`, `SSO_CLIENT_ID` y `SSO_CLIENT_SECRET` (redirección `{PUBLIC_URL}/_admin/auth/sso/callback`); solo entra quien ya tiene usuario con el mismo correo verificado. `SSO_PROJECT_ID` + `SSO_REQUIRED_ROLE` exigen un rol y `SSO_ONLY=true` desactiva la contraseña.
 >
 > El contenedor se ejecuta con el usuario sin privilegios `node` (uid 1000). Si `./data` pertenece a otro usuario: `sudo chown -R 1000:1000 ./data`.
@@ -160,7 +160,7 @@ despliegue automático desde la rama `main`).
 - **Volumen** en `/data`, con `DB_PATH=/data/mockforge.db`. El volumen se monta como root y la imagen corre como
   `node`, así que use `RAILWAY_RUN_UID=0`.
 - **Variables:** `PORT=3001` (Railway inyecta `PORT`; fíjelo para que coincida con el puerto del dominio),
-  `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=true`. `ALLOWED_ORIGIN` queda vacío: panel y API
+  `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<red desde la que conecta el proxy de Railway>` (`true` ahora vale solo loopback y `10.42.0.0/16`). `ALLOWED_ORIGIN` queda vacío: panel y API
   comparten dominio.
 - **Acceso:** `admin@mockforge.com` con la contraseña de `ADMIN_PASSWORD`. Los valores de `ADMIN_PASSWORD` y
   `JWT_SECRET` están en `.env.railway` en la raíz del clon local (fuera de git). La contraseña solo vale en el primer
