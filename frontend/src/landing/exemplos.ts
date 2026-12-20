@@ -108,18 +108,21 @@ export const PLAYGROUND = {
  */
 export const REGRAS: { chave: string; regra: string; exemplo: string }[] = [
   { chave: 'cpf, cnpj', regra: 'CPF ou CNPJ com dígito verificador válido; com máscara se o exemplo tiver pontuação', exemplo: '399.622.081-22 ou 80278595308' },
-  { chave: 'id, uuid, token, senha', regra: 'UUID v4 (id numérico no exemplo vira número)', exemplo: 'ca79cbf1-f227-…' },
+  { chave: 'id, uuid, token, senha, secret', regra: 'UUID v4; id no começo ou no fim da chave, e id numérico no exemplo vira número', exemplo: 'ca79cbf1-f227-…' },
   { chave: 'nascimento, birth', regra: 'Data de nascimento de alguém entre 18 e 65 anos', exemplo: '1976-10-11' },
   { chave: 'data, date, created, updated', regra: 'Data e hora ISO dos últimos 30 dias', exemplo: '2026-12-04T23:18:01.415Z' },
-  { chave: 'nome, name', regra: 'Nome completo; com "empresa" ou "company" na chave, nome de empresa', exemplo: 'Franco, Silva e Macedo' },
+  { chave: 'nome, name, sobrenome, autor', regra: 'Nome completo; com empresa ou company, nome de empresa; com arquivo ou file, nome de arquivo', exemplo: 'Franco, Silva e Macedo' },
   { chave: 'email, telefone, phone', regra: 'E-mail e telefone do Faker em pt-BR', exemplo: 'felipe_melo@gmail.com' },
-  { chave: 'preco, valor, total (número)', regra: 'Valor com centavos; número continua número', exemplo: '610.95' },
+  { chave: 'preco, valor, total, imposto (número)', regra: 'Valor com centavos; número continua número', exemplo: '610.95' },
+  { chave: 'total ou quantidade + itens, avaliacoes… (número)', regra: 'Contagem inteira de 0 a 1.000', exemplo: '352' },
   { chave: 'avaliacao, rating, nota (número)', regra: 'Nota de 0 a 5 com uma casa; exemplo inteiro gera inteiro', exemplo: '4.5' },
   { chave: 'salario, salary', regra: 'Salário com centavos, de 1.500 a 25.000', exemplo: '4027.59' },
+  { chave: 'status, situacao (texto)', regra: 'O próprio valor do exemplo', exemplo: 'APROVADO' },
+  { chave: 'titulo, mensagem, descricao, observacao', regra: 'Título ou frase curta em português; title e message com exemplo em inglês continuam texto genérico', exemplo: 'Camisa de montanha' },
   { chave: 'cargo, profissao, departamento, categoria', regra: 'Chave terminada numa delas: cargo, departamento de empresa ou categoria de loja, em português', exemplo: 'Analista de Sistemas' },
   { chave: 'cidade, estado, uf, cep', regra: 'Chave terminada numa delas: cidade, estado (sigla se o exemplo tiver 2 letras) e CEP com hífen', exemplo: '45806-755' },
   { chave: 'endereco, bairro, complemento', regra: 'Chave terminada numa delas: rua com número, bairro e complemento', exemplo: 'Marginal Franco, 4045' },
-  { chave: 'ativo, is…, has… ou booleano', regra: 'true ou false', exemplo: 'true' }
+  { chave: 'ativo, isento; is ou has no começo; booleano', regra: 'true ou false', exemplo: 'true' }
 ];
 
 /** Geradores que a aba "Tipagem & Overrides de Campos" deixa escolher por campo (constants.ts). */

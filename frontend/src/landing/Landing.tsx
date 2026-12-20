@@ -75,7 +75,9 @@ export default function Landing() {
                 Cada campo, pelo nome da chave
               </h2>
               <p className="lp-text">
-                O gerador lê a chave e o tipo do valor de exemplo. Números continuam números. Quando a regra automática não serve, a aba{' '}
+                O gerador lê a chave e o tipo do valor de exemplo. A regra casa por palavra da chave, separada por camelCase, <code>_</code>{' '}
+                ou <code>-</code> e sem acento: <code>dataNascimento</code> tem a palavra nascimento, <code>candidata</code> não tem a palavra data.
+                Números continuam números. Quando a regra automática não serve, a aba{' '}
                 <strong>Tipagem &amp; Overrides</strong> fixa o gerador do campo.
               </p>
               <h3 className="lp-h3">Geradores que dá para fixar</h3>
@@ -90,7 +92,7 @@ export default function Landing() {
                 <caption className="visually-hidden">Regras automáticas do gerador, com valores gerados pelo MockForge</caption>
                 <thead>
                   <tr>
-                    <th scope="col">A chave contém</th>
+                    <th scope="col">Palavra da chave</th>
                     <th scope="col">Sai</th>
                     <th scope="col">Exemplo</th>
                   </tr>
