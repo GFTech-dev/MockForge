@@ -123,6 +123,7 @@ Access the Web Dashboard at: **`http://localhost:3001`**
 | `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Project id (roles in the token), the role required to get in, and `true` to turn password sign-in off. |
 | `DATABASE_URL` | Postgres (`postgres://user:password@host:5432/db`). When set, MockForge uses Postgres; otherwise the SQLite file at `DB_PATH`. To move the data across: `npm run importar-sqlite -- path/mockforge.db`. |
 | `PORT` / `DB_PATH` | Port (default `3001`) and SQLite path (default `/app/data/mockforge.db`). |
+| `LANDING_PAGE` | `true` shows a MockForge presentation page (in Brazilian Portuguese) at the root for signed-out visitors, with the Docker command and an **Entrar** button that leads to the login. Off by default: without it the root opens the login, as always. Signed-in users go straight to the dashboard either way. Read when the server starts, no image rebuild. With `PUBLIC_URL` set, the page also gets `og:url` and `og:image` for link previews. |
 
 > The container runs as the unprivileged `node` user (uid 1000). If `./data` belongs to another host user, run `sudo chown -R 1000:1000 ./data`.
 
@@ -154,6 +155,7 @@ npm run dev
 cd frontend
 npm install
 npm run dev   # Vite proxies /_admin and /api to the backend on :3001
+LANDING_PAGE=true npm run dev   # same, with the presentation page on
 ```
 
 #### Backend tests:
@@ -176,6 +178,8 @@ auto-deployed from the `main` branch).
   `node`, so set `RAILWAY_RUN_UID=0`.
 - **Variables:** `PORT=3001` (Railway injects `PORT`; pin it to match the domain's target port), `ADMIN_PASSWORD`,
   `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<network the Railway proxy connects from>` (`true` now means only loopback and `10.42.0.0/16`). `ALLOWED_ORIGIN` stays empty: dashboard and API share one domain.
+- **Presentation page:** `LANDING_PAGE=true` (plus `PUBLIC_URL=https://mockforge-production-9f1db2c2.up.railway.app` for
+  link previews). Railway restarts the service when the variable is saved; no new build needed.
 - **Login:** `admin@mockforge.com` with the `ADMIN_PASSWORD` password. The `ADMIN_PASSWORD` and `JWT_SECRET` values
   are in `.env.railway` at the root of the local clone (not in git). The password only applies on first boot;
   afterwards change it under **Ajustes & Conta**.

@@ -89,6 +89,7 @@ docker run -d \
 > - **Contraseña:** el valor de `ADMIN_PASSWORD` (mínimo 8 caracteres). Si no se define, MockForge genera una contraseña aleatoria y la muestra **una sola vez** en el log del contenedor (`docker logs mockforge`). No existe contraseña predeterminada.
 >
 > Otras variables: `JWT_SECRET` (secreto de sesión; si falta, se genera y guarda en `data/.jwt-secret`), `ALLOWED_ORIGIN` (orígenes permitidos para `/_admin`), `COOKIE_SECURE=true` (detrás de HTTPS), `TRUST_PROXY` (redes cuyo `X-Forwarded-For` se acepta: vacío o `true` = loopback y `10.42.0.0/16`, la red de pods del k3s; `false` = ninguna; o una lista de IPs/CIDRs).
+> `LANDING_PAGE=true` muestra una página de presentación de MockForge (en portugués de Brasil) en la raíz para quien no ha iniciado sesión, con el comando Docker y el botón **Entrar**, que lleva al login. Desactivada por defecto: sin ella, la raíz abre el login como siempre. Quien ya tiene sesión va directo al panel en ambos casos. Se lee al arrancar el servidor, sin reconstruir la imagen. Con `PUBLIC_URL`, la página también tiene `og:url` y `og:image` para vistas previas de enlaces.
 > Inicio de sesión por el SSO de la empresa (opcional, OIDC/Zitadel): `PUBLIC_URL`, `SSO_ISSUER`, `SSO_CLIENT_ID` y `SSO_CLIENT_SECRET` (redirección `{PUBLIC_URL}/_admin/auth/sso/callback`); solo entra quien ya tiene usuario con el mismo correo verificado. `SSO_PROJECT_ID` + `SSO_REQUIRED_ROLE` exigen un rol y `SSO_ONLY=true` desactiva la contraseña.
 >
 > El contenedor se ejecuta con el usuario sin privilegios `node` (uid 1000). Si `./data` pertenece a otro usuario: `sudo chown -R 1000:1000 ./data`.
@@ -162,6 +163,8 @@ despliegue automático desde la rama `main`).
 - **Variables:** `PORT=3001` (Railway inyecta `PORT`; fíjelo para que coincida con el puerto del dominio),
   `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<red desde la que conecta el proxy de Railway>` (`true` ahora vale solo loopback y `10.42.0.0/16`). `ALLOWED_ORIGIN` queda vacío: panel y API
   comparten dominio.
+- **Página de presentación:** `LANDING_PAGE=true` (y `PUBLIC_URL=https://mockforge-production-9f1db2c2.up.railway.app`
+  para las vistas previas de enlaces). Railway reinicia el servicio al guardar la variable; no hace falta otro build.
 - **Acceso:** `admin@mockforge.com` con la contraseña de `ADMIN_PASSWORD`. Los valores de `ADMIN_PASSWORD` y
   `JWT_SECRET` están en `.env.railway` en la raíz del clon local (fuera de git). La contraseña solo vale en el primer
   arranque; después, cámbiela en **Ajustes & Conta**.

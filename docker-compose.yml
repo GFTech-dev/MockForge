@@ -18,6 +18,7 @@ services:
       # - TRUST_PROXY=172.16.0.0/12               # redes do proxy reverso cujo X-Forwarded-For vale (padrão: loopback e 10.42.0.0/16)
       # - PUBLIC_URL=https://mock.exemplo.com     # endereço público (obrigatório para o SSO)
       # - SSO_ISSUER=https://sso.apps.gftech.dev.br  # login pelo SSO (+ SSO_CLIENT_ID, SSO_CLIENT_SECRET)
+      # - LANDING_PAGE=true                       # página de apresentação na raiz para quem não está logado (padrão: desligada)
     # O container roda como o usuário "node" (uid 1000). Se o seu usuário no host não for o 1000,
     # ajuste o dono da pasta: sudo chown -R 1000:1000 ./data
     volumes:

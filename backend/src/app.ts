@@ -1,4 +1,4 @@
-import Fastify, { FastifyInstance } from 'fastify';
+import Fastify, { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
@@ -15,10 +15,13 @@ import { handleMockRequest } from './engine/routeHandler';
 import { closeDb, getDb, storedJwtSecret } from './db/database';
 import { loadConfig, type AppConfig } from './config';
 import { perClientMax, rateLimitKey } from './rateLimit';
+import { landingHtml } from './landing';
 
 const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
-export async function buildApp(options: { logger?: boolean; config?: Partial<AppConfig> } = {}): Promise<FastifyInstance> {
+export async function buildApp(
+  options: { logger?: boolean; config?: Partial<AppConfig>; publicDir?: string } = {}
+): Promise<FastifyInstance> {
   const config = { ...loadConfig(), ...options.config };
   const app = Fastify({ logger: options.logger ?? true, trustProxy: config.trustProxy });
   if (!ssoConfig()) {
@@ -117,9 +120,20 @@ export async function buildApp(options: { logger?: boolean; config?: Partial<App
   await app.register(ssoRoutes, { cookieSecure: config.cookieSecure, jwtSecret });
   await app.register(workspaceRoutes);
 
-  const publicPath = path.join(__dirname, '../public');
+  const publicPath = options.publicDir ?? path.join(__dirname, '../public');
   if (fs.existsSync(publicPath)) {
     await app.register(fastifyStatic, { root: publicPath, prefix: '/' });
+
+    // LANDING_PAGE=true: a raiz sai com a meta que liga a página de apresentação (veja landing.ts). Desligada, nada
+    // é registrado aqui e o index.html continua saindo pelo fastifyStatic, como sempre.
+    const indexFile = path.join(publicPath, 'index.html');
+    if (config.landingPage && fs.existsSync(indexFile)) {
+      const html = landingHtml(fs.readFileSync(indexFile, 'utf8'), config.publicUrl);
+      const serveLanding = async (_request: FastifyRequest, reply: FastifyReply) =>
+        reply.header('Cache-Control', 'no-cache').type('text/html; charset=utf-8').send(html);
+      app.get('/', serveLanding);
+      app.get('/index.html', serveLanding);
+    }
   }
 
   app.setNotFoundHandler(async (request, reply) => {
