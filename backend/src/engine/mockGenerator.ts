@@ -50,16 +50,18 @@ export const DEPARTAMENTOS = ['Comercial', 'Financeiro', 'Jurídico', 'Logístic
 /** Valor de salário com centavos. */
 const salario = () => faker.number.float({ min: 1500, max: 25000, fractionDigits: 2 });
 
-/** Última palavra da chave, sem acento: `enderecoCep` -> `cep`, `estado_civil` -> `civil`. */
-function lastWordOf(key: string): string {
-  const words = key
+/** Nota de avaliação de 0 a 5, com uma casa. */
+const nota = () => faker.number.float({ min: 0, max: 5, fractionDigits: 1 });
+
+/** Palavras da chave, sem acento e em minúsculas: `valorTotal` -> [valor, total], `preço_unitário` -> [preco, unitario]. */
+function wordsOf(key: string): string[] {
+  return key
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
+    .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean);
-  return words[words.length - 1] ?? '';
 }
 
 const randomDigits = (length: number) => Array.from({ length }, () => faker.number.int({ min: 0, max: 9 }));
@@ -197,6 +199,14 @@ function generateValueByKeyName(
   const isOriginalNumber = typeof valueHint === 'number';
   const isOriginalBoolean = typeof valueHint === 'boolean';
   const isSalaryKey = lowerKey.includes('salario') || lowerKey.includes('salário') || lowerKey.includes('salary');
+  const words = wordsOf(key);
+  const lastWord = words[words.length - 1] ?? '';
+  // Preço por palavra, não por pedaço: `valorTotal` e `subtotal` são preço; `avaliacoes`, `intervalo` e `validade` não.
+  const isPriceKey = words.some(
+    (w) => w === 'val' || w.startsWith('valor') || w.startsWith('value') || w.startsWith('preco') || w.startsWith('price') || w.startsWith('amount') || w.includes('total')
+  );
+  // Nota de avaliação: `avaliacao`, `avaliacoes`, `rating` em qualquer posição; `nota` só no fim (`notaFiscal` não é nota).
+  const isRatingKey = words.some((w) => ['avaliacao', 'avaliacoes', 'rating', 'ratings'].includes(w)) || lastWord === 'nota';
 
   // CNPJ / CPF: segue o formato do exemplo (com máscara se o exemplo tiver pontuação)
   const looksFormatted = typeof valueHint === 'string' && /[.\-/]/.test(valueHint);
@@ -257,8 +267,11 @@ function generateValueByKeyName(
     if (lowerKey.includes('bdn') || lowerKey.includes('codigo') || lowerKey.includes('code') || lowerKey.includes('num')) {
       return faker.number.int({ min: 10000, max: 9999999 });
     }
-    if (lowerKey.includes('preco') || lowerKey.includes('price') || lowerKey.includes('valor') || lowerKey.includes('val') || lowerKey.includes('total') || lowerKey.includes('amount')) {
+    if (isPriceKey) {
       return Number(faker.commerce.price({ min: 10, max: 2000 }));
+    }
+    if (isRatingKey) {
+      return Number.isInteger(valueHint) ? faker.number.int({ min: 0, max: 5 }) : nota();
     }
     if (isSalaryKey) {
       return salario();
@@ -297,8 +310,12 @@ function generateValueByKeyName(
     return salario().toFixed(2);
   }
 
+  // Nota de avaliação em texto numérico ("4.3"); um texto livre (o comentário da avaliação) não vira nota
+  if (isRatingKey && typeof valueHint === 'string' && /^\d+([.,]\d+)?$/.test(valueHint)) {
+    return nota().toFixed(1);
+  }
+
   // Cargo, departamento, categoria e endereço: pela última palavra da chave (`enderecoCep` é CEP; `estadoCivil` não é estado)
-  const lastWord = lastWordOf(key);
 
   if (['cargo', 'profissao', 'ocupacao', 'occupation'].includes(lastWord)) {
     return faker.helpers.arrayElement(CARGOS);

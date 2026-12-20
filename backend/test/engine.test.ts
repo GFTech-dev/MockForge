@@ -102,6 +102,40 @@ describe('chaves comuns em português', () => {
   });
 });
 
+describe('regra de preço por palavra da chave', () => {
+  const ehPreco = (v: number) => v >= 10 && v <= 2000;
+
+  it('chaves de preço continuam saindo como preço', () => {
+    const chaves = ['valor', 'valorTotal', 'valorSalario', 'valorUnitario', 'valores', 'val', 'preco', 'precoUnitario', 'preço', 'price', 'unitPrice', 'amount', 'total', 'subtotal', 'totalPedido', 'value'];
+    for (let i = 0; i < 30; i++) {
+      const out = generateMockFromTemplate(Object.fromEntries(chaves.map((c) => [c, 1.5])));
+      for (const c of chaves) assert.ok(ehPreco(out[c]), `${c} deveria ser preço: ${out[c]}`);
+    }
+  });
+
+  it('chaves que só contêm "val" no meio deixam de virar preço', () => {
+    const chaves = ['avaliacoes', 'avaliacao', 'intervalo', 'validade', 'valido', 'available', 'evaluation'];
+    const amostras = Array.from({ length: 30 }, () => generateMockFromTemplate(Object.fromEntries(chaves.map((c) => [c, 7]))));
+    for (const c of ['intervalo', 'validade', 'valido', 'available', 'evaluation']) {
+      // sem regra, caem no inteiro genérico (100 a 99999); preço sai com centavos entre 10 e 2000
+      assert.ok(amostras.every((o) => Number.isInteger(o[c]) && o[c] >= 100), `${c} não deveria ser preço`);
+    }
+  });
+
+  it('avaliação e nota saem de 0 a 5, no tipo do exemplo', () => {
+    for (let i = 0; i < 50; i++) {
+      const out = generateMockFromTemplate({ avaliacoes: 4.8, avaliacao: 4, rating: 3.5, nota: 9.1, notaFiscal: 123, comentarioAvaliacao: 'Ótimo', avaliacaoMedia: '4.5' });
+      for (const c of ['avaliacoes', 'rating', 'nota']) {
+        assert.ok(out[c] >= 0 && out[c] <= 5 && Number(out[c].toFixed(1)) === out[c], `${c}: ${out[c]}`);
+      }
+      assert.ok(Number.isInteger(out.avaliacao) && out.avaliacao >= 0 && out.avaliacao <= 5, 'exemplo inteiro gera nota inteira');
+      assert.match(out.avaliacaoMedia, /^[0-5]\.\d$/, 'exemplo numérico em texto gera nota em texto');
+      assert.ok(out.notaFiscal >= 100, 'notaFiscal não é nota de avaliação');
+      assert.ok(!/^[0-5]\.\d$/.test(out.comentarioAvaliacao), 'texto livre não vira nota');
+    }
+  });
+});
+
 /** 5 níveis de arrays de 100 posições: 10^10 objetos sem o teto do gerador. */
 function explosiveTemplate() {
   let t: any = { id: 1, nome: 'x' };
