@@ -94,15 +94,6 @@ docker run -d \
 >
 > El contenedor se ejecuta con el usuario sin privilegios `node` (uid 1000). Si `./data` pertenece a otro usuario: `sudo chown -R 1000:1000 ./data`.
 
-#### 🚀 Etiqueta Legada sin Autenticación:
-```bash
-docker run -d \
-  -p 3001:3001 \
-  -v $(pwd)/data:/app/data \
-  --name mockforge \
-  devfurtado/mockforge:v1.0.0
-```
-
 #### En Portainer / Docker Compose Stack:
 ```yaml
 services:
