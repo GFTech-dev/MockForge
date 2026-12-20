@@ -137,8 +137,8 @@ services:
 
 ```bash
 # Clone o repositório
-git clone https://github.com/viniciusfurtado/mockforge.git
-cd mockforge
+git clone https://github.com/GFTech-dev/MockForge.git
+cd MockForge
 
 # Iniciar Backend
 cd backend
@@ -157,7 +157,7 @@ npm run dev
 
 Incentivamos contribuições da comunidade!
 
-1. **Fork o repositório**: [https://github.com/viniciusfurtado/mockforge](https://github.com/viniciusfurtado/mockforge)
+1. **Fork o repositório**: [https://github.com/GFTech-dev/MockForge](https://github.com/GFTech-dev/MockForge)
 2. **Crie uma branch temática**: `git checkout -b feat/novo-gerador-faker`
 3. **Faça o commit de suas alterações**: `git commit -m 'feat: adicionar novo gerador de Inscrição Estadual'`
 4. **Envie para a branch**: `git push origin feat/novo-gerador-faker`

@@ -5,7 +5,7 @@
 
 ---
 
-[![CI/CD Docker Build](https://github.com/viniciusfurtado/mockforge/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/viniciusfurtado/mockforge/actions/workflows/docker-publish.yml)
+[![CI/CD Docker Build](https://github.com/GFTech-dev/MockForge/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/GFTech-dev/MockForge/actions/workflows/docker-publish.yml)
 [![Docker Image](https://img.shields.io/badge/Docker-Docker%20Hub-blue?logo=docker)](https://hub.docker.com/r/devfurtado/mockforge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
