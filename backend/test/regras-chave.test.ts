@@ -41,7 +41,14 @@ const GERA: Record<string, (exemplo: any) => unknown> = {
   bairro: () => `${f.helpers.arrayElement(['Jardim', 'Vila', 'Parque', 'Residencial'])} ${f.person.lastName()}`,
   complemento: () => f.location.secondaryAddress(),
   pais: () => f.location.country(),
-  latim: () => f.lorem.words({ min: 1, max: 3 })
+  latim: () => f.lorem.words({ min: 1, max: 3 }),
+  arquivo: () => f.system.fileName(),
+  dominio: () => f.internet.domainName(),
+  produto: () => f.commerce.productName(),
+  userAgent: () => f.internet.userAgent(),
+  isbn: () => f.commerce.isbn(),
+  hash: (exemplo) => f.string.hexadecimal({ length: typeof exemplo === 'string' && /^[0-9a-f]+$/i.test(exemplo) ? exemplo.length : 64, casing: 'lower', prefix: '' }),
+  contagem: () => f.number.int({ min: 0, max: 1000 })
 };
 
 /** Gera a chave sozinha com a semente e compara com o gerador esperado, para três sementes. */
@@ -99,7 +106,21 @@ const LEGITIMAS: [string, unknown, string][] = [
   ['cidade', 'x', 'cidade'], ['uf', 'x', 'uf'], ['estado', 'SP', 'uf'], ['cep', '00000-000', 'cep'], ['zipCode', '00000-000', 'cep'], ['enderecoCep', '00000-000', 'cep'],
   ['endereco', 'x', 'endereco'], ['bairro', 'x', 'bairro'], ['complemento', 'x', 'complemento'], ['pais', 'x', 'pais'],
   // sem regra: texto genérico
-  ['apelido', 'x', 'latim'], ['estadoCivil', 'x', 'latim']
+  ['apelido', 'x', 'latim'], ['estadoCivil', 'x', 'latim'], ['razaoSocial', 'x', 'latim'],
+  // outras formas reais: plurais, siglas, maiúsculas e palavras coladas em minúsculas
+  ['sobrenome', 'x', 'nome'], ['surname', 'x', 'nome'], ['autores', 'x', 'nome'], ['coautor', 'x', 'nome'], ['NomeCliente', 'x', 'nome'],
+  ['nome_completo', 'x', 'nome'], ['fullname', 'x', 'nome'], ['firstname', 'x', 'nome'], ['nickname', 'x', 'nome'], ['nomecliente', 'x', 'nome'],
+  ['nomeusuario', 'x', 'nome'], ['isento', 'x', 'booleano'], ['isenta', 'x', 'booleano'], ['isVerified', 'x', 'booleano'], ['isdeleted', 'x', 'booleano'],
+  ['isactive', 'x', 'booleano'], ['hasMore', 'x', 'booleano'], ['hasmore', 'x', 'booleano'], ['hasaccess', 'x', 'booleano'],
+  ['clienteid', 'x', 'uuid'], ['productid', 'x', 'uuid'], ['pedidoid', 'x', 'uuid'], ['customerid', 3, 'idNumero'], ['userid', 'x', 'uuid'],
+  ['datacadastro', 'x', 'dataHora'], ['datecreated', 'x', 'dataHora'], ['datainicio', 'x', 'dataHora'], ['DATA_CADASTRO', 'x', 'dataHora'],
+  ['createdat', 'x', 'dataHora'], ['expiresIn', 3600, 'dataHora'], ['lastUpdate', 'x', 'dataHora'], ['dateOfBirth', 'x', 'nascimento'],
+  ['datanascimento', 'x', 'nascimento'], ['birthdate', 'x', 'nascimento'],
+  ['passwordHash', 'x', 'uuid'], ['secretKey', 'x', 'uuid'], ['tokens', 'x', 'uuid'], ['CPFCliente', 'x', 'cpfNumeros'],
+  ['customeremail', 'x', 'email'], ['emails', 'x', 'email'], ['telefones', 'x', 'telefone'], ['phones', 'x', 'telefone'],
+  ['agencias', 1, 'agencia'], ['codigobarras', 1, 'codigoNumero'], ['nums', 1, 'codigoNumero'], ['numeros', 1, 'codigoNumero'],
+  ['numeroCartao', 1, 'codigoNumero'], ['statusCode', 200, 'codigoNumero'], ['httpStatus', 200, 'inteiro'], ['valorTotalItens', 1, 'preco'],
+  ['totalVendas', 1, 'preco'], ['orderItems', 'x', 'codigo']
 ];
 
 describe('regras do gerador por chave: chaves legítimas', () => {
@@ -111,5 +132,49 @@ describe('regras do gerador por chave: chaves legítimas', () => {
 
   for (const [chave, exemplo, tipo] of LEGITIMAS) {
     it(`${chave} = ${JSON.stringify(exemplo)} -> ${tipo}`, () => confereRegra(chave, exemplo, tipo));
+  }
+});
+
+/**
+ * Chaves que casavam por pedaço de palavra (ou que faltavam) e o que passam a gerar.
+ * [chave, valor de exemplo, regra que pegava antes, regra que pega agora]
+ */
+const CORRIGIDAS: [string, unknown, string, string][] = [
+  // booleano por "is", "has" ou "ativo" no meio da chave
+  ['issuer', 'https://auth.exemplo.com', 'booleano', 'latim'], ['isbn', '978-85-359-0277-5', 'booleano', 'isbn'], ['hash', 'a1b2c3', 'booleano', 'hash'],
+  ['ativos', 'x', 'booleano', 'latim'], ['emailCorporativo', 'x', 'booleano', 'email'], ['ativa', 'x', 'latim', 'booleano'],
+  // id por terminar em "id"; e o id no começo da chave, que faltava
+  ['paid', 'x', 'uuid', 'latim'], ['paid', 100, 'idNumero', 'inteiro'], ['valid', 'x', 'uuid', 'latim'], ['android', '14', 'uuid', 'latim'],
+  ['idCliente', 7, 'inteiro', 'idNumero'], ['idCliente', 'x', 'latim', 'uuid'],
+  // uuid por "secret" e data por "data" no meio da palavra
+  ['secretaria', 'Financeiro', 'uuid', 'latim'], ['candidata', 'Maria', 'dataHora', 'latim'],
+  // nome de pessoa por "name", "nome", "user" ou "autor" no meio
+  ['filename', 'a.txt', 'nome', 'arquivo'], ['nomeArquivo', 'a.txt', 'nome', 'arquivo'], ['hostname', 'x', 'nome', 'dominio'], ['userAgent', 'x', 'nome', 'userAgent'],
+  ['autorizacao', 'AUT123', 'nome', 'codigo'], ['nomeProduto', 'x', 'nome', 'produto'], ['nomeFantasia', 'x', 'nome', 'empresa'],
+  // posto por "posto" dentro de imposto e composto
+  ['imposto', 10, 'posto', 'preco'], ['valorImposto', 10, 'posto', 'preco'], ['composto', 10, 'posto', 'inteiro'],
+  // pedido por "order" dentro de border; telefone por "phone" dentro de smartphone
+  ['border', '1px', 'codigo', 'latim'], ['smartphone', 'x', 'telefone', 'latim'],
+  // código numérico por "num" ou "code" no meio
+  ['aluminum', 1, 'codigoNumero', 'inteiro'], ['enum', 1, 'codigoNumero', 'inteiro'], ['unicode', 1, 'codigoNumero', 'inteiro'], ['encodedSize', 1, 'codigoNumero', 'inteiro'],
+  // contagem de avaliações caía no preço por "total"
+  ['totalAvaliacoes', 120, 'preco', 'contagem'],
+  // nome, booleano e id: o mesmo erro em outras chaves
+  ['userRole', 'x', 'nome', 'latim'], ['administrativo', 'x', 'booleano', 'latim'], ['author', 'x', 'latim', 'nome'],
+  ['idPedido', 'x', 'codigo', 'uuid'], ['ID_CLIENTE', 'x', 'latim', 'uuid'], ['valorTotalImpostos', 1, 'posto', 'preco'],
+  // contagens que caíam no preço por "total" ou na nota por "avaliacoes"
+  ['totalItens', 3, 'preco', 'contagem'], ['quantidadeTotal', 3, 'preco', 'contagem'], ['qtdTotal', 3, 'preco', 'contagem'],
+  ['quantidadeAvaliacoes', 10, 'notaInteira', 'contagem']
+];
+
+describe('regras do gerador por chave: chaves corrigidas', () => {
+  before(() => f.setDefaultRefDate('2026-12-20T12:00:00.000Z'));
+  after(() => {
+    f.setDefaultRefDate();
+    f.seed();
+  });
+
+  for (const [chave, exemplo, antes, agora] of CORRIGIDAS) {
+    it(`${chave} = ${JSON.stringify(exemplo)}: ${antes} -> ${agora}`, () => confereRegra(chave, exemplo, agora));
   }
 });
