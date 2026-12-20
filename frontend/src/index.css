@@ -581,7 +581,6 @@ code, pre, .font-mono {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-family: sans-serif;
   color: #fff;
   padding: 1rem;
 }
