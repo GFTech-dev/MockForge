@@ -79,6 +79,11 @@ body {
   min-height: 100vh;
 }
 
+/* Controles de formulário não herdam a fonte por padrão (o navegador usa Arial); só a família, sem mexer em tamanho ou peso. */
+button, input, select, textarea {
+  font-family: inherit;
+}
+
 code, pre, .font-mono {
   font-family: 'JetBrains Mono', monospace;
 }
