@@ -87,7 +87,7 @@ export default function Landing() {
             </div>
             <div className="lp-table-wrap">
               <table className="lp-rules">
-                <caption className="visually-hidden">Regras automáticas do gerador, com o valor que saiu na primeira resposta acima</caption>
+                <caption className="visually-hidden">Regras automáticas do gerador, com valores gerados pelo MockForge</caption>
                 <thead>
                   <tr>
                     <th scope="col">A chave contém</th>

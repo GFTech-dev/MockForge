@@ -2,7 +2,8 @@ import { ADMIN, createEndpoint, defaultWorkspaceId, login, startApp } from './he
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
-import { generateCNPJ, generateCPF, generateMockFromTemplate, TemplateTooLargeError } from '../src/engine/mockGenerator';
+import { fakerPT_BR } from '@faker-js/faker';
+import { CARGOS, DEPARTAMENTOS, generateCNPJ, generateCPF, generateMockFromTemplate, TemplateTooLargeError } from '../src/engine/mockGenerator';
 import { compileRoute, findBestMatch } from '../src/engine/routeMatcher';
 import { getDb } from '../src/db/database';
 
@@ -36,6 +37,68 @@ describe('documentos brasileiros (#31)', () => {
     }
     assert.match(generateCPF(true), /^\d{3}\.\d{3}\.\d{3}-\d{2}$/);
     assert.match(generateCNPJ(true), /^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/);
+  });
+});
+
+describe('chaves comuns em português', () => {
+  const latim = new Set(fakerPT_BR.definitions.lorem?.word ?? []);
+  const soLatim = (v: unknown) => typeof v === 'string' && v.split(' ').every((w) => latim.has(w));
+
+  it('cargo, departamento, categoria, salário, cidade, estado, CEP e endereço deixam de sair em latim', () => {
+    for (let i = 0; i < 50; i++) {
+      const out = generateMockFromTemplate({
+        cargo: 'Analista',
+        profissao: 'x',
+        departamento: 'Tecnologia',
+        categoria: 'Eletrônicos',
+        salario: 5000,
+        salarioBase: '5000.00',
+        cidade: 'x',
+        estado: 'São Paulo',
+        enderecoEstado: 'SP',
+        uf: 'x',
+        cep: '00000-000',
+        enderecoCep: '01310100',
+        endereco: 'x',
+        logradouro: 'x',
+        bairro: 'x',
+        complemento: 'x',
+        pais: 'x'
+      });
+      assert.ok(CARGOS.includes(out.cargo));
+      assert.ok(CARGOS.includes(out.profissao));
+      assert.ok(DEPARTAMENTOS.includes(out.departamento));
+      assert.ok(fakerPT_BR.definitions.commerce?.department.includes(out.categoria));
+      assert.equal(typeof out.salario, 'number');
+      assert.ok(out.salario >= 1500 && out.salario <= 25000);
+      assert.equal(Number(out.salario.toFixed(2)), out.salario, 'no máximo dois decimais');
+      assert.match(out.salarioBase, /^\d+\.\d{2}$/);
+      assert.match(out.uf, /^[A-Z]{2}$/);
+      assert.match(out.enderecoEstado, /^[A-Z]{2}$/);
+      assert.ok(out.estado.length > 2, 'exemplo por extenso gera o nome do estado');
+      assert.match(out.cep, /^\d{5}-\d{3}$/);
+      assert.match(out.enderecoCep, /^\d{8}$/, 'exemplo só com dígitos gera CEP sem hífen');
+      assert.match(out.endereco, /^.+, \d+$/);
+      for (const chave of ['cidade', 'estado', 'logradouro', 'bairro', 'complemento', 'pais']) {
+        assert.ok(!soLatim(out[chave]), `${chave} saiu em latim: ${out[chave]}`);
+      }
+    }
+  });
+
+  it('o salário numérico tem centavos', () => {
+    const salarios = Array.from({ length: 50 }, () => generateMockFromTemplate({ salario: 1 }).salario);
+    assert.ok(salarios.some((s) => !Number.isInteger(s)));
+  });
+
+  it('chaves que já tinham regra continuam como antes', () => {
+    for (let i = 0; i < 50; i++) {
+      const out = generateMockFromTemplate({ valorSalario: 1, estadoCivil: 'x', cpf: '000.000.000-00', ativo: true, nomeCidade: 'x' });
+      assert.ok(out.valorSalario >= 10 && out.valorSalario <= 2000, 'valor* segue a regra de preço');
+      assert.ok(soLatim(out.estadoCivil), 'estadoCivil não é estado');
+      assert.ok(validCpf(out.cpf));
+      assert.equal(typeof out.ativo, 'boolean');
+      assert.ok(!CARGOS.includes(out.nomeCidade) && !soLatim(out.nomeCidade));
+    }
   });
 });
 

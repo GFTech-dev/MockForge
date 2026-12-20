@@ -103,7 +103,8 @@ export const PLAYGROUND = {
 
 /**
  * Como o gerador lê cada campo (backend/src/engine/mockGenerator.ts), com valores que saíram na primeira resposta de
- * clientes ou na massa inicial do mock stateful de usuários (cpf sem máscara no modelo, dataAdmissao).
+ * clientes, na massa inicial do mock stateful de usuários (cpf sem máscara no modelo, dataAdmissao, salario, cargo) ou
+ * no preview de um modelo de endereço (cep, endereco).
  */
 export const REGRAS: { chave: string; regra: string; exemplo: string }[] = [
   { chave: 'cpf, cnpj', regra: 'CPF ou CNPJ com dígito verificador válido; com máscara se o exemplo tiver pontuação', exemplo: '399.622.081-22 ou 80278595308' },
@@ -113,6 +114,10 @@ export const REGRAS: { chave: string; regra: string; exemplo: string }[] = [
   { chave: 'nome, name', regra: 'Nome completo; com "empresa" ou "company" na chave, nome de empresa', exemplo: 'Franco, Silva e Macedo' },
   { chave: 'email, telefone, phone', regra: 'E-mail e telefone do Faker em pt-BR', exemplo: 'felipe_melo@gmail.com' },
   { chave: 'preco, valor, total (número)', regra: 'Valor com centavos; número continua número', exemplo: '610.95' },
+  { chave: 'salario, salary', regra: 'Salário com centavos, de 1.500 a 25.000', exemplo: '4027.59' },
+  { chave: 'cargo, profissao, departamento, categoria', regra: 'Chave terminada numa delas: cargo, departamento de empresa ou categoria de loja, em português', exemplo: 'Analista de Sistemas' },
+  { chave: 'cidade, estado, uf, cep', regra: 'Chave terminada numa delas: cidade, estado (sigla se o exemplo tiver 2 letras) e CEP com hífen', exemplo: '45806-755' },
+  { chave: 'endereco, bairro, complemento', regra: 'Chave terminada numa delas: rua com número, bairro e complemento', exemplo: 'Marginal Franco, 4045' },
   { chave: 'ativo, is…, has… ou booleano', regra: 'true ou false', exemplo: 'true' }
 ];
 

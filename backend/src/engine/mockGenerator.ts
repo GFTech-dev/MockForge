@@ -26,6 +26,42 @@ function mod11Digit(digits: number[], weights: number[]): number {
   return rest < 2 ? 0 : 11 - rest;
 }
 
+/** Cargos para chaves como `cargo` e `profissao` (o jobTitle do faker em pt-BR monta frases sem sentido). */
+export const CARGOS = [
+  'Analista de Sistemas',
+  'Analista Financeiro',
+  'Assistente Administrativo',
+  'Auxiliar de Logística',
+  'Contador',
+  'Coordenador de Vendas',
+  'Desenvolvedor',
+  'Designer',
+  'Engenheiro de Software',
+  'Gerente de Projetos',
+  'Recepcionista',
+  'Supervisor de Operações',
+  'Técnico de Suporte',
+  'Vendedor'
+];
+
+/** Departamentos de empresa para `departamento` e `setor`. */
+export const DEPARTAMENTOS = ['Comercial', 'Financeiro', 'Jurídico', 'Logística', 'Marketing', 'Operações', 'Recursos Humanos', 'Tecnologia'];
+
+/** Valor de salário com centavos. */
+const salario = () => faker.number.float({ min: 1500, max: 25000, fractionDigits: 2 });
+
+/** Última palavra da chave, sem acento: `enderecoCep` -> `cep`, `estado_civil` -> `civil`. */
+function lastWordOf(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+  return words[words.length - 1] ?? '';
+}
+
 const randomDigits = (length: number) => Array.from({ length }, () => faker.number.int({ min: 0, max: 9 }));
 const allSame = (digits: number[]) => digits.every((d) => d === digits[0]);
 
@@ -160,6 +196,7 @@ function generateValueByKeyName(
   const lowerKey = key.toLowerCase();
   const isOriginalNumber = typeof valueHint === 'number';
   const isOriginalBoolean = typeof valueHint === 'boolean';
+  const isSalaryKey = lowerKey.includes('salario') || lowerKey.includes('salário') || lowerKey.includes('salary');
 
   // CNPJ / CPF: segue o formato do exemplo (com máscara se o exemplo tiver pontuação)
   const looksFormatted = typeof valueHint === 'string' && /[.\-/]/.test(valueHint);
@@ -223,6 +260,9 @@ function generateValueByKeyName(
     if (lowerKey.includes('preco') || lowerKey.includes('price') || lowerKey.includes('valor') || lowerKey.includes('val') || lowerKey.includes('total') || lowerKey.includes('amount')) {
       return Number(faker.commerce.price({ min: 10, max: 2000 }));
     }
+    if (isSalaryKey) {
+      return salario();
+    }
     return faker.number.int({ min: 100, max: 99999 });
   }
 
@@ -250,6 +290,60 @@ function generateValueByKeyName(
   // Códigos de Pedido / GTV
   if (lowerKey.includes('pedido') || lowerKey.includes('order') || lowerKey.includes('gtv') || lowerKey.includes('transacao') || lowerKey.includes('protocolo')) {
     return faker.string.alphanumeric({ length: typeof valueHint === 'string' && valueHint ? valueHint.length : 10, casing: 'upper' });
+  }
+
+  // Salário em texto: com centavos, no formato "4523.10"
+  if (isSalaryKey) {
+    return salario().toFixed(2);
+  }
+
+  // Cargo, departamento, categoria e endereço: pela última palavra da chave (`enderecoCep` é CEP; `estadoCivil` não é estado)
+  const lastWord = lastWordOf(key);
+
+  if (['cargo', 'profissao', 'ocupacao', 'occupation'].includes(lastWord)) {
+    return faker.helpers.arrayElement(CARGOS);
+  }
+
+  if (lastWord === 'departamento' || lastWord === 'setor') {
+    return faker.helpers.arrayElement(DEPARTAMENTOS);
+  }
+
+  if (lastWord === 'categoria') {
+    return faker.commerce.department();
+  }
+
+  if (['cidade', 'municipio', 'city'].includes(lastWord)) {
+    return faker.location.city();
+  }
+
+  if (lastWord === 'uf' || lastWord === 'estado') {
+    const sigla = lastWord === 'uf' || (typeof valueHint === 'string' && valueHint.length === 2);
+    return faker.location.state({ abbreviated: sigla });
+  }
+
+  if (['cep', 'zipcode', 'zip', 'postalcode'].includes(lastWord)) {
+    const cep = faker.location.zipCode('#####-###');
+    return typeof valueHint === 'string' && /^\d{8}$/.test(valueHint) ? cep.replace('-', '') : cep;
+  }
+
+  if (lastWord === 'endereco') {
+    return `${faker.location.street()}, ${faker.location.buildingNumber()}`;
+  }
+
+  if (['logradouro', 'rua', 'street'].includes(lastWord)) {
+    return faker.location.street();
+  }
+
+  if (lastWord === 'bairro' || lastWord === 'neighborhood') {
+    return `${faker.helpers.arrayElement(['Jardim', 'Vila', 'Parque', 'Residencial'])} ${faker.person.lastName()}`;
+  }
+
+  if (lastWord === 'complemento') {
+    return faker.location.secondaryAddress();
+  }
+
+  if (lastWord === 'pais' || lastWord === 'country') {
+    return faker.location.country();
   }
 
   // Fallback padrão se for String
