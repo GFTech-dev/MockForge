@@ -136,6 +136,31 @@ describe('regra de preço por palavra da chave', () => {
   });
 });
 
+describe('exemplos dos mocks de exemplo e do README', () => {
+  it('data no exemplo gera data no mesmo formato, código em texto gera código e zipCode gera CEP', () => {
+    for (let i = 0; i < 30; i++) {
+      const out = generateMockFromTemplate({
+        processadoEm: '2026-08-03T15:30:00.000Z',
+        vencimento: '2026-08-03',
+        codigoItem: 'ITEM-001',
+        codigoBarras: '7891234567890',
+        zipCode: '00000-000',
+        postalCode: '00000-000',
+        codigoPedido: 'PED-1',
+        mensagem: 'Pedido processado'
+      });
+      assert.ok(!Number.isNaN(Date.parse(out.processadoEm)) && out.processadoEm.includes('T'));
+      assert.match(out.vencimento, /^\d{4}-\d{2}-\d{2}$/);
+      assert.match(out.codigoItem, /^[A-Z0-9]{8}$/);
+      assert.match(out.codigoBarras, /^\d{13}$/);
+      assert.match(out.zipCode, /^\d{5}-\d{3}$/);
+      assert.match(out.postalCode, /^\d{5}-\d{3}$/);
+      assert.match(out.codigoPedido, /^[A-Z0-9]{5}$/, 'pedido segue a regra que já tinha');
+      assert.doesNotMatch(out.mensagem, /^\d{4}-/, 'texto comum continua texto');
+    }
+  });
+});
+
 /** 5 níveis de arrays de 100 posições: 10^10 objetos sem o teto do gerador. */
 function explosiveTemplate() {
   let t: any = { id: 1, nome: 'x' };

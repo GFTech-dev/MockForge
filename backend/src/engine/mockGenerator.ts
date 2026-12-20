@@ -338,7 +338,7 @@ function generateValueByKeyName(
     return faker.location.state({ abbreviated: sigla });
   }
 
-  if (['cep', 'zipcode', 'zip', 'postalcode'].includes(lastWord)) {
+  if (['cep', 'zipcode', 'zip', 'postalcode'].includes(lastWord) || ['zipcode', 'postalcode'].includes(words.slice(-2).join(''))) {
     const cep = faker.location.zipCode('#####-###');
     return typeof valueHint === 'string' && /^\d{8}$/.test(valueHint) ? cep.replace('-', '') : cep;
   }
@@ -361,6 +361,20 @@ function generateValueByKeyName(
 
   if (lastWord === 'pais' || lastWord === 'country') {
     return faker.location.country();
+  }
+
+  // Exemplo com data (ex.: processadoEm: "2026-08-03T15:30:00.000Z"): data recente no mesmo formato
+  if (typeof valueHint === 'string' && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}|$)/.test(valueHint)) {
+    const data = faker.date.recent({ days: 30 }).toISOString();
+    return valueHint.length === 10 ? data.split('T')[0] : data;
+  }
+
+  // Código em texto (ex.: codigoItem: "ITEM-001"): mesmo tamanho; só dígitos se o exemplo for só dígitos
+  if (words.includes('codigo') || words.includes('code')) {
+    const length = typeof valueHint === 'string' && valueHint ? valueHint.length : 10;
+    return typeof valueHint === 'string' && /^\d+$/.test(valueHint)
+      ? faker.string.numeric({ length })
+      : faker.string.alphanumeric({ length, casing: 'upper' });
   }
 
   // Fallback padrão se for String
