@@ -131,12 +131,15 @@ Access the Web Dashboard at: **`http://localhost:3001`**
 
 ### 2. GitHub Container Registry (GHCR)
 
+The `docker-publish.yml` workflow publishes the same image to `ghcr.io/gftech-dev/mockforge`. The package is private
+to the organization: before `docker run`, log in with `docker login ghcr.io` using a token with `read:packages`.
+
 ```bash
 docker run -d \
   -p 3001:3001 \
   -v $(pwd)/data:/app/data \
   --name mockforge \
-  ghcr.io/viniciusfurtado/mockforge:latest
+  ghcr.io/gftech-dev/mockforge:latest
 ```
 
 ---
