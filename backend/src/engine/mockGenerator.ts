@@ -138,6 +138,18 @@ function wordsOf(key: string): string[] {
     .flatMap(separaColada);
 }
 
+/** Texto de exemplo em português: acento ou palavra comum do português que não existe em inglês. */
+const parecePortugues = (texto: unknown) =>
+  typeof texto === 'string' && (/[ãõçáéíóúâêô]/i.test(texto) || /\b(de|da|dos|das|com|para|uma|pelo|pela|nao|foi|sucesso)\b/i.test(texto));
+
+const maiuscula = (texto: string) => texto.charAt(0).toUpperCase() + texto.slice(1);
+
+/** Título curto em português ("Estojo de artista"), das listas de palavras do Faker pt-BR. */
+const tituloPt = () => `${maiuscula(faker.word.noun())} de ${faker.word.noun()}`;
+
+/** Frase curta em português ("Pontuar vela de mulher."), das listas de palavras do Faker pt-BR. */
+const frasePt = () => `${maiuscula(faker.word.verb())} ${faker.word.noun()} de ${faker.word.noun()}.`;
+
 /** Plurais que, com `total` ou `quantidade`, fazem da chave uma contagem. */
 const CONTAVEIS = [
   'itens', 'items', 'avaliacoes', 'ratings', 'reviews', 'pedidos', 'orders', 'produtos', 'products', 'usuarios', 'users', 'clientes',
@@ -417,6 +429,20 @@ function generateValueByKeyName(
   // Nota de avaliação em texto numérico ("4.3"); um texto livre (o comentário da avaliação) não vira nota
   if (isRatingKey && typeof valueHint === 'string' && /^\d+([.,]\d+)?$/.test(valueHint)) {
     return nota().toFixed(1);
+  }
+
+  // Status e situação em texto: um enum inventado seria pior que o próprio exemplo ("APROVADO")
+  if (has('status', 'situacao') && typeof valueHint === 'string') {
+    return valueHint;
+  }
+
+  // Título, mensagem, descrição e observação: frase curta em português se a chave ou o exemplo forem em português;
+  // em inglês com exemplo em inglês, continua o texto genérico do fim
+  const textoPt = ['titulo', 'mensagem', 'descricao', 'observacao', 'observacoes'];
+  const textoEn = ['title', 'message', 'description'];
+  const ehTexto = (termos: string[]) => termos.includes(firstWord) || termos.includes(lastWord);
+  if (ehTexto(textoPt) || (ehTexto(textoEn) && parecePortugues(valueHint))) {
+    return firstWord === 'titulo' || lastWord === 'titulo' || firstWord === 'title' || lastWord === 'title' ? tituloPt() : frasePt();
   }
 
   // Cargo, departamento, categoria e endereço: pela última palavra da chave (`enderecoCep` é CEP; `estadoCivil` não é estado)

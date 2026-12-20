@@ -48,7 +48,10 @@ const GERA: Record<string, (exemplo: any) => unknown> = {
   userAgent: () => f.internet.userAgent(),
   isbn: () => f.commerce.isbn(),
   hash: (exemplo) => f.string.hexadecimal({ length: typeof exemplo === 'string' && /^[0-9a-f]+$/i.test(exemplo) ? exemplo.length : 64, casing: 'lower', prefix: '' }),
-  contagem: () => f.number.int({ min: 0, max: 1000 })
+  contagem: () => f.number.int({ min: 0, max: 1000 }),
+  exemplo: (exemplo) => exemplo,
+  tituloPt: () => { const n = f.word.noun(); return `${n.charAt(0).toUpperCase() + n.slice(1)} de ${f.word.noun()}`; },
+  frasePt: () => { const v = f.word.verb(); return `${v.charAt(0).toUpperCase() + v.slice(1)} ${f.word.noun()} de ${f.word.noun()}.`; }
 };
 
 /** Gera a chave sozinha com a semente e compara com o gerador esperado, para três sementes. */
@@ -164,7 +167,12 @@ const CORRIGIDAS: [string, unknown, string, string][] = [
   ['idPedido', 'x', 'codigo', 'uuid'], ['ID_CLIENTE', 'x', 'latim', 'uuid'], ['valorTotalImpostos', 1, 'posto', 'preco'],
   // contagens que caíam no preço por "total" ou na nota por "avaliacoes"
   ['totalItens', 3, 'preco', 'contagem'], ['quantidadeTotal', 3, 'preco', 'contagem'], ['qtdTotal', 3, 'preco', 'contagem'],
-  ['quantidadeAvaliacoes', 10, 'notaInteira', 'contagem']
+  ['quantidadeAvaliacoes', 10, 'notaInteira', 'contagem'],
+  // texto que saía em latim nos mocks de exemplo
+  ['status', 'APROVADO', 'latim', 'exemplo'], ['situacao', 'EM_ANALISE', 'latim', 'exemplo'],
+  ['titulo', 'Smartphone Galaxy S24 Ultra 512GB', 'latim', 'tituloPt'], ['mensagem', 'Pedido processado com sucesso na gateway.', 'latim', 'frasePt'],
+  ['descricao', 'x', 'latim', 'frasePt'], ['observacao', 'x', 'latim', 'frasePt'], ['message', 'Pedido aprovado com sucesso', 'latim', 'frasePt'],
+  ['description', 'Descrição do produto', 'latim', 'frasePt'], ['message', 'Order processed', 'latim', 'latim'], ['title', 'New order', 'latim', 'latim']
 ];
 
 describe('regras do gerador por chave: chaves corrigidas', () => {
