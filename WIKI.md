@@ -74,6 +74,8 @@ Ao cadastrar ou editar um endpoint no MockForge, você pode definir como ele se 
 
 O MockForge analisa recursivamente a estrutura JSON fornecida e extrai uma tabela com todas as chaves.
 
+O gerador de cada campo sai do nome da chave, por palavra inteira: a chave é quebrada em camelCase, `_` e `-`, sem acento (`dataNascimento` vira `data` + `nascimento`). Assim `valorImposto` é valor monetário e não "posto", `candidata` não é data, `hostname` não é nome de pessoa e `issuer` não é booleano. Palavras coladas comuns, como `username`, `clienteid` e `datacadastro`, são separadas de propósito.
+
 ### Mapeamentos de Geradores Disponíveis:
 
 | Tipo | Exemplo de Saída |
@@ -87,6 +89,8 @@ O MockForge analisa recursivamente a estrutura JSON fornecida e extrai uma tabel
 | **Telefone** | `(11) 98765-4321` |
 | **Data/Hora** | ISO 8601 (`2026-08-04T12:00:00.000Z`) |
 | **Valores Monetários** | `149.90` (numérico) |
+| **Status / Situação** | O próprio valor do exemplo (`APROVADO`) |
+| **Título / Mensagem / Descrição** | Frase curta em português (`Camisa de montanha`) |
 | **Booleans & Inteiros** | Preservam o tipo primitivo exato |
 
 ---
@@ -137,8 +141,8 @@ services:
 
 ```bash
 # Clone o repositório
-git clone https://github.com/viniciusfurtado/mockforge.git
-cd mockforge
+git clone https://github.com/GFTech-dev/MockForge.git
+cd MockForge
 
 # Iniciar Backend
 cd backend
@@ -157,7 +161,7 @@ npm run dev
 
 Incentivamos contribuições da comunidade!
 
-1. **Fork o repositório**: [https://github.com/viniciusfurtado/mockforge](https://github.com/viniciusfurtado/mockforge)
+1. **Fork o repositório**: [https://github.com/GFTech-dev/MockForge](https://github.com/GFTech-dev/MockForge)
 2. **Crie uma branch temática**: `git checkout -b feat/novo-gerador-faker`
 3. **Faça o commit de suas alterações**: `git commit -m 'feat: adicionar novo gerador de Inscrição Estadual'`
 4. **Envie para a branch**: `git push origin feat/novo-gerador-faker`
