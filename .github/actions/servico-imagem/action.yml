@@ -9,6 +9,8 @@
 #
 # Tags: develop -> dev-<sha>; release -> X.Y.Z-rc.<n> (próxima minor depois da última vX.Y.Z; a versão final é
 # escolhida no "Fechar release"); hotfix/X.Y.Z -> X.Y.Z-rc.<n>; sempre sha-<sha> (o release.yml copia essa para X.Y.Z).
+# A imagem sobe só com sha-<sha>, que nenhum Warehouse acompanha; dev-<sha> ou a rc entram depois da assinatura. Com as
+# duas tags no push, o Warehouse achava a imagem antes da assinatura e a verificação do Kargo falhava.
 name: servico-imagem
 description: Monta, publica, assina e atesta a imagem de apps/<app>. Em develop, só quando o app mudou no push.
 inputs:
@@ -104,9 +106,8 @@ runs:
         push: true
         # Manifesto simples, como antes do buildx: SBOM e assinatura saem pelo cosign, abaixo.
         provenance: false
-        tags: |
-          ${{ inputs.image-name }}-${{ inputs.app }}:${{ steps.v.outputs.tag }}
-          ${{ inputs.image-name }}-${{ inputs.app }}:sha-${{ steps.v.outputs.short }}
+        # Só sha-<sha> aqui: a tag que o Warehouse acompanha sai no último passo, depois da assinatura.
+        tags: ${{ inputs.image-name }}-${{ inputs.app }}:sha-${{ steps.v.outputs.short }}
         labels: |
           org.opencontainers.image.created=${{ steps.v.outputs.created }}
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -134,3 +135,21 @@ runs:
       run: |
         cosign sign --yes "$IMAGE"
         cosign attest --yes --type spdxjson --predicate "$SBOM" "$IMAGE"
+    # crane tag aponta a tag para o mesmo manifesto (o "docker buildx imagetools create" embrulharia num índice, com
+    # outro digest e sem a assinatura).
+    - if: steps.v.outputs.montar == 'true'
+      uses: imjasonh/setup-crane@v0.7
+    - name: Publicar a tag que o Warehouse acompanha
+      if: steps.v.outputs.montar == 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image-name }}-${{ inputs.app }}
+        DIGEST: ${{ steps.push.outputs.digest }}
+        TAG: ${{ steps.v.outputs.tag }}
+        TOKEN: ${{ inputs.token }}
+        ACTOR: ${{ github.actor }}
+      run: |
+        echo "$TOKEN" | crane auth login ghcr.io -u "$ACTOR" --password-stdin
+        crane tag "$IMAGE@$DIGEST" "$TAG"
+        publicado="$(crane digest "$IMAGE:$TAG")"
+        [ "$publicado" = "$DIGEST" ] || { echo "::error::$IMAGE:$TAG aponta para $publicado, não para $DIGEST"; exit 1; }
