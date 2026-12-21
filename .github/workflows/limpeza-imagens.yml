@@ -1,0 +1,36 @@
+name: limpeza-imagens
+
+# Apaga do GHCR as imagens do serviço sem uso há mais de N dias. Quem decide é o Pilar: modo (desligado, simular,
+# apagar), dias de retenção e as tags em uso ficam na variável PILAR_LIMPEZA_IMAGENS, que ele publica neste repositório
+# (Configurações da organização > Limpeza de imagens, e o card do serviço em Infraestrutura). Sem a variável, ou com ela
+# desatualizada, nada é apagado. Uma versão apagada pode ser restaurada por 30 dias nas configurações do pacote.
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # O repositório que publica o pacote pelo Actions tem papel de admin nele, que é o que apagar uma versão pede.
+  packages: write
+
+concurrency:
+  group: limpeza-imagens
+  cancel-in-progress: false
+
+jobs:
+  limpeza:
+    # Sem Docker: no GitHub, o runner de 1 núcleo. O teste do Dependabot só existe por costume (aqui não há PR).
+    runs-on: ${{ github.actor != 'dependabot[bot]' && vars.RUNNER_LINUX || 'ubuntu-slim' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions
+          persist-credentials: false
+      - uses: ./.github/actions/servico-limpeza-imagens
+        with:
+          image-name: ${{ vars.IMAGE_NAME }}
+          apps: "web"
+          config: ${{ vars.PILAR_LIMPEZA_IMAGENS }}
+          token: ${{ secrets.GITHUB_TOKEN }}

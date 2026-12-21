@@ -1,0 +1,39 @@
+# Limpeza das imagens antigas do serviço no GHCR. Os serviços criados pelo Pilar nesta organização usam esta ação direto
+# (GFTech-dev/Pilar/.github/actions/servico-limpeza-imagens@ci-v1); os demais recebem uma cópia em
+# .github/actions/servico-limpeza-imagens/, que vem de src/Pilar.Workflows/TemplateFiles/_common/dot-github/actions/: as
+# duas pastas são idênticas (CiActionsTests).
+#
+# A configuração (modo, dias, tags em uso) vem da variável PILAR_LIMPEZA_IMAGENS, que o Pilar publica no repositório.
+# As regras estão em limpeza.cjs; o teste roda com "node --test" (limpeza.test.cjs).
+name: Limpeza de imagens do serviço
+description: Apaga do GHCR as imagens sem uso há mais de N dias, mantendo o que está nos ambientes e as versões publicadas.
+
+inputs:
+  image-name:
+    description: ghcr.io/<org>/<serviço> (cada app publica <serviço>-<app>)
+    required: true
+  apps:
+    description: Apps do serviço, separados por espaço (api web worker)
+    required: true
+  config:
+    description: Conteúdo de vars.PILAR_LIMPEZA_IMAGENS (vazio desliga a limpeza)
+    required: false
+    default: ""
+  token:
+    description: GITHUB_TOKEN com packages write (o repositório que publica o pacote tem papel de admin nele)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/github-script@v9
+      env:
+        IMAGE_NAME: ${{ inputs.image-name }}
+        APPS: ${{ inputs.apps }}
+        CONFIG: ${{ inputs.config }}
+        ACAO: ${{ github.action_path }}
+      with:
+        github-token: ${{ inputs.token }}
+        script: |
+          const { executar } = require(`${process.env.ACAO}/limpeza.cjs`);
+          await executar({ github, core, env: process.env });
