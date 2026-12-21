@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import { resolveDbPath, usesPostgres } from './db/database';
+import { parseLandingPage } from './landing';
 
 export interface AppConfig {
   port: number;
@@ -12,6 +13,10 @@ export interface AppConfig {
   cookieSecure: boolean;
   /** Redes de onde o X-Forwarded-For é aceito (opção trustProxy do Fastify); `false` = nunca. */
   trustProxy: string[] | false;
+  /** LANDING_PAGE=true: a raiz mostra a página de apresentação antes do login (padrão: desligada). */
+  landingPage: boolean;
+  /** PUBLIC_URL: endereço público do painel (og:url e og:image da landing; também usado pelo SSO). */
+  publicUrl?: string;
 }
 
 /**
@@ -78,6 +83,8 @@ export function loadConfig(): AppConfig {
       .map((o) => o.trim().replace(/\/$/, ''))
       .filter(Boolean),
     cookieSecure: process.env.COOKIE_SECURE === 'true',
-    trustProxy: parseTrustProxy(process.env.TRUST_PROXY)
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+    landingPage: parseLandingPage(process.env.LANDING_PAGE),
+    publicUrl: process.env.PUBLIC_URL?.trim() || undefined
   };
 }
