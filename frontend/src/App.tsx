@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { apiFetch, apiSend, errorMessage } from './api';
 import { AppHeader } from './components/AppHeader';
 import { EditorToolbar } from './components/EditorToolbar';
@@ -18,9 +18,13 @@ import { useEndpoints } from './hooks/useEndpoints';
 import { useSession } from './hooks/useSession';
 import { useStats } from './hooks/useStats';
 import { downloadBlob } from './lib/clipboard';
+import { useShowLanding } from './lib/landing';
 import { rowsToHeaders } from './lib/endpointForm';
 import { Settings, type SettingsTab } from './Settings';
 import type { EditorTab, Endpoint, Workspace } from './types';
+
+// Página de apresentação (só com LANDING_PAGE=true no backend): carregada à parte, fora do pacote do painel.
+const Landing = lazy(() => import('./landing/Landing'));
 
 export function App() {
   return (
@@ -32,8 +36,18 @@ export function App() {
 
 function Root() {
   const session = useSession();
+  const showLanding = useShowLanding();
   if (session.authState === 'checking') return <LoadingScreen />;
-  if (session.authState === 'out' || !session.user) return <LoginScreen onLogin={session.login} />;
+  if (session.authState === 'out' || !session.user) {
+    if (showLanding) {
+      return (
+        <Suspense fallback={<LoadingScreen />}>
+          <Landing />
+        </Suspense>
+      );
+    }
+    return <LoginScreen onLogin={session.login} />;
+  }
   return <Dashboard session={session} />;
 }
 

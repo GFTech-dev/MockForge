@@ -5,7 +5,7 @@
 
 ---
 
-[![CI/CD Docker Build](https://github.com/viniciusfurtado/mockforge/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/viniciusfurtado/mockforge/actions/workflows/docker-publish.yml)
+[![CI/CD Docker Build](https://github.com/GFTech-dev/MockForge/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/GFTech-dev/MockForge/actions/workflows/docker-publish.yml)
 [![Docker Image](https://img.shields.io/badge/Docker-Docker%20Hub-blue?logo=docker)](https://hub.docker.com/r/devfurtado/mockforge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -127,6 +127,7 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 | `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Id do projeto (papéis no token), o papel exigido para entrar e `true` para desligar o login por senha. |
 | `DATABASE_URL` | Postgres (`postgres://usuario:senha@host:5432/banco`). Definida, o MockForge usa o Postgres; sem ela, o SQLite de `DB_PATH`. Para levar os dados de um para o outro: `npm run importar-sqlite -- caminho/mockforge.db`. |
 | `PORT` / `DB_PATH` | Porta (padrão `3001`) e caminho do banco SQLite (padrão `/app/data/mockforge.db`). |
+| `LANDING_PAGE` | `true` mostra uma página de apresentação do MockForge na raiz para quem não está logado, com o comando Docker e o botão **Entrar** (que leva ao login). Desligada por padrão: sem ela, a raiz abre direto no login, como sempre. Quem já tem sessão vai direto ao painel nos dois casos. Lida quando o servidor sobe, sem rebuild da imagem. Com `PUBLIC_URL` definida, a página também ganha `og:url` e `og:image` para pré-visualização de links. |
 
 > O container roda como o usuário sem privilégios `node` (uid 1000). Se o volume `./data` pertencer a outro usuário no host, ajuste com `sudo chown -R 1000:1000 ./data`.
 
@@ -134,12 +135,15 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 
 ### 2. GitHub Container Registry (GHCR)
 
+O workflow `docker-publish.yml` publica a mesma imagem em `ghcr.io/gftech-dev/mockforge`. O pacote é privado da
+organização: antes do `docker run`, faça `docker login ghcr.io` com um token que tenha `read:packages`.
+
 ```bash
 docker run -d \
   -p 3001:3001 \
   -v $(pwd)/data:/app/data \
   --name mockforge \
-  ghcr.io/viniciusfurtado/mockforge:latest
+  ghcr.io/gftech-dev/mockforge:latest
 ```
 
 ---
@@ -158,6 +162,7 @@ npm run dev
 cd frontend
 npm install
 npm run dev   # o Vite repassa /_admin e /api para o backend em :3001
+LANDING_PAGE=true npm run dev   # o mesmo, com a página de apresentação ligada
 ```
 
 #### Testes do backend:
@@ -180,6 +185,8 @@ deploy automático da branch `main`).
   `node`, use `RAILWAY_RUN_UID=0`.
 - **Variáveis:** `PORT=3001` (o Railway injeta `PORT`; fixe para bater com a porta do domínio), `ADMIN_PASSWORD`,
   `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<rede de onde o proxy do Railway conecta>` (`true` agora vale só loopback e `10.42.0.0/16`). `ALLOWED_ORIGIN` fica vazio: painel e API estão no mesmo domínio.
+- **Página de apresentação:** `LANDING_PAGE=true` (e `PUBLIC_URL=https://mockforge-production-9f1db2c2.up.railway.app` para
+  a pré-visualização de links). O Railway reinicia o serviço ao salvar a variável; não precisa de novo build.
 - **Login:** `admin@mockforge.com`, com a senha de `ADMIN_PASSWORD`. Os valores de `ADMIN_PASSWORD` e `JWT_SECRET`
   estão em `.env.railway` na raiz do clone local (fora do git). A senha só vale no primeiro boot: depois, troque em
   **Ajustes & Conta**.

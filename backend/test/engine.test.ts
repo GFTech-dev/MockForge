@@ -2,7 +2,8 @@ import { ADMIN, createEndpoint, defaultWorkspaceId, login, startApp } from './he
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
-import { generateCNPJ, generateCPF, generateMockFromTemplate, TemplateTooLargeError } from '../src/engine/mockGenerator';
+import { fakerPT_BR } from '@faker-js/faker';
+import { CARGOS, DEPARTAMENTOS, generateCNPJ, generateCPF, generateMockFromTemplate, TemplateTooLargeError } from '../src/engine/mockGenerator';
 import { compileRoute, findBestMatch } from '../src/engine/routeMatcher';
 import { getDb } from '../src/db/database';
 
@@ -36,6 +37,127 @@ describe('documentos brasileiros (#31)', () => {
     }
     assert.match(generateCPF(true), /^\d{3}\.\d{3}\.\d{3}-\d{2}$/);
     assert.match(generateCNPJ(true), /^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/);
+  });
+});
+
+describe('chaves comuns em português', () => {
+  const latim = new Set(fakerPT_BR.definitions.lorem?.word ?? []);
+  const soLatim = (v: unknown) => typeof v === 'string' && v.split(' ').every((w) => latim.has(w));
+
+  it('cargo, departamento, categoria, salário, cidade, estado, CEP e endereço deixam de sair em latim', () => {
+    for (let i = 0; i < 50; i++) {
+      const out = generateMockFromTemplate({
+        cargo: 'Analista',
+        profissao: 'x',
+        departamento: 'Tecnologia',
+        categoria: 'Eletrônicos',
+        salario: 5000,
+        salarioBase: '5000.00',
+        cidade: 'x',
+        estado: 'São Paulo',
+        enderecoEstado: 'SP',
+        uf: 'x',
+        cep: '00000-000',
+        enderecoCep: '01310100',
+        endereco: 'x',
+        logradouro: 'x',
+        bairro: 'x',
+        complemento: 'x',
+        pais: 'x'
+      });
+      assert.ok(CARGOS.includes(out.cargo));
+      assert.ok(CARGOS.includes(out.profissao));
+      assert.ok(DEPARTAMENTOS.includes(out.departamento));
+      assert.ok(fakerPT_BR.definitions.commerce?.department.includes(out.categoria));
+      assert.equal(typeof out.salario, 'number');
+      assert.ok(out.salario >= 1500 && out.salario <= 25000);
+      assert.equal(Number(out.salario.toFixed(2)), out.salario, 'no máximo dois decimais');
+      assert.match(out.salarioBase, /^\d+\.\d{2}$/);
+      assert.match(out.uf, /^[A-Z]{2}$/);
+      assert.match(out.enderecoEstado, /^[A-Z]{2}$/);
+      assert.ok(out.estado.length > 2, 'exemplo por extenso gera o nome do estado');
+      assert.match(out.cep, /^\d{5}-\d{3}$/);
+      assert.match(out.enderecoCep, /^\d{8}$/, 'exemplo só com dígitos gera CEP sem hífen');
+      assert.match(out.endereco, /^.+, \d+$/);
+      for (const chave of ['cidade', 'estado', 'logradouro', 'bairro', 'complemento', 'pais']) {
+        assert.ok(!soLatim(out[chave]), `${chave} saiu em latim: ${out[chave]}`);
+      }
+    }
+  });
+
+  it('o salário numérico tem centavos', () => {
+    const salarios = Array.from({ length: 50 }, () => generateMockFromTemplate({ salario: 1 }).salario);
+    assert.ok(salarios.some((s) => !Number.isInteger(s)));
+  });
+
+  it('chaves que já tinham regra continuam como antes', () => {
+    for (let i = 0; i < 50; i++) {
+      const out = generateMockFromTemplate({ valorSalario: 1, estadoCivil: 'x', cpf: '000.000.000-00', ativo: true, nomeCidade: 'x' });
+      assert.ok(out.valorSalario >= 10 && out.valorSalario <= 2000, 'valor* segue a regra de preço');
+      assert.ok(soLatim(out.estadoCivil), 'estadoCivil não é estado');
+      assert.ok(validCpf(out.cpf));
+      assert.equal(typeof out.ativo, 'boolean');
+      assert.ok(!CARGOS.includes(out.nomeCidade) && !soLatim(out.nomeCidade));
+    }
+  });
+});
+
+describe('regra de preço por palavra da chave', () => {
+  const ehPreco = (v: number) => v >= 10 && v <= 2000;
+
+  it('chaves de preço continuam saindo como preço', () => {
+    const chaves = ['valor', 'valorTotal', 'valorSalario', 'valorUnitario', 'valores', 'val', 'preco', 'precoUnitario', 'preço', 'price', 'unitPrice', 'amount', 'total', 'subtotal', 'totalPedido', 'value'];
+    for (let i = 0; i < 30; i++) {
+      const out = generateMockFromTemplate(Object.fromEntries(chaves.map((c) => [c, 1.5])));
+      for (const c of chaves) assert.ok(ehPreco(out[c]), `${c} deveria ser preço: ${out[c]}`);
+    }
+  });
+
+  it('chaves que só contêm "val" no meio deixam de virar preço', () => {
+    const chaves = ['avaliacoes', 'avaliacao', 'intervalo', 'validade', 'valido', 'available', 'evaluation'];
+    const amostras = Array.from({ length: 30 }, () => generateMockFromTemplate(Object.fromEntries(chaves.map((c) => [c, 7]))));
+    for (const c of ['intervalo', 'validade', 'valido', 'available', 'evaluation']) {
+      // sem regra, caem no inteiro genérico (100 a 99999); preço sai com centavos entre 10 e 2000
+      assert.ok(amostras.every((o) => Number.isInteger(o[c]) && o[c] >= 100), `${c} não deveria ser preço`);
+    }
+  });
+
+  it('avaliação e nota saem de 0 a 5, no tipo do exemplo', () => {
+    for (let i = 0; i < 50; i++) {
+      const out = generateMockFromTemplate({ avaliacoes: 4.8, avaliacao: 4, rating: 3.5, nota: 9.1, notaFiscal: 123, comentarioAvaliacao: 'Ótimo', avaliacaoMedia: '4.5' });
+      for (const c of ['avaliacoes', 'rating', 'nota']) {
+        assert.ok(out[c] >= 0 && out[c] <= 5 && Number(out[c].toFixed(1)) === out[c], `${c}: ${out[c]}`);
+      }
+      assert.ok(Number.isInteger(out.avaliacao) && out.avaliacao >= 0 && out.avaliacao <= 5, 'exemplo inteiro gera nota inteira');
+      assert.match(out.avaliacaoMedia, /^[0-5]\.\d$/, 'exemplo numérico em texto gera nota em texto');
+      assert.ok(out.notaFiscal >= 100, 'notaFiscal não é nota de avaliação');
+      assert.ok(!/^[0-5]\.\d$/.test(out.comentarioAvaliacao), 'texto livre não vira nota');
+    }
+  });
+});
+
+describe('exemplos dos mocks de exemplo e do README', () => {
+  it('data no exemplo gera data no mesmo formato, código em texto gera código e zipCode gera CEP', () => {
+    for (let i = 0; i < 30; i++) {
+      const out = generateMockFromTemplate({
+        processadoEm: '2026-08-03T15:30:00.000Z',
+        vencimento: '2026-08-03',
+        codigoItem: 'ITEM-001',
+        codigoBarras: '7891234567890',
+        zipCode: '00000-000',
+        postalCode: '00000-000',
+        codigoPedido: 'PED-1',
+        mensagem: 'Pedido processado'
+      });
+      assert.ok(!Number.isNaN(Date.parse(out.processadoEm)) && out.processadoEm.includes('T'));
+      assert.match(out.vencimento, /^\d{4}-\d{2}-\d{2}$/);
+      assert.match(out.codigoItem, /^[A-Z0-9]{8}$/);
+      assert.match(out.codigoBarras, /^\d{13}$/);
+      assert.match(out.zipCode, /^\d{5}-\d{3}$/);
+      assert.match(out.postalCode, /^\d{5}-\d{3}$/);
+      assert.match(out.codigoPedido, /^[A-Z0-9]{5}$/, 'pedido segue a regra que já tinha');
+      assert.doesNotMatch(out.mensagem, /^\d{4}-/, 'texto comum continua texto');
+    }
   });
 });
 
