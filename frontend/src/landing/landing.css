@@ -47,6 +47,12 @@
   --lp-ease-color: cubic-bezier(0.25, 0.1, 0.25, 1);
   --lp-spring-pop: linear(0, 0.044, 0.155, 0.307, 0.475, 0.642, 0.794, 0.922, 1.023, 1.094, 1.139, 1.16, 1.162, 1.15, 1.129, 1.103, 1.075, 1.049, 1.025, 1.006, 0.991, 0.981, 0.976, 0.973, 0.974, 0.977, 0.981, 0.985, 0.989, 0.994, 0.997, 1, 1.002, 1.003, 1.004, 1.004, 1.004, 1.004, 1.003, 1.002, 1);
   --lp-spring-snap: linear(0, 0.03, 0.105, 0.207, 0.32, 0.435, 0.545, 0.644, 0.732, 0.806, 0.867, 0.915, 0.953, 0.981, 1.001, 1.015, 1.023, 1.027, 1.028, 1.028, 1.026, 1.023, 1.02, 1.016, 1.013, 1.01, 1.008, 1.006, 1.004, 1.003, 1);
+  /* Trechos animados (comando que se digita, linhas em sequência): rodam uma vez, quando o bloco entra na tela */
+  --lp-type-char: 16ms;
+  --lp-seq-step: 60ms;
+  --lp-seq-gap: 240ms;
+  --lp-seq-pause: 480ms;
+  --lp-mark: 1400ms;
 
   min-height: 100vh;
   background: var(--bg-main);
@@ -488,6 +494,91 @@
 
 .lp-err {
   color: #f87171;
+}
+
+/* ---------- Trechos animados ----------
+   O texto está inteiro no HTML e na posição final (nada muda de tamanho): só opacity e transform. Antes de o bloco
+   .lp-seq entrar na tela os pedaços ficam transparentes; com data-run (sequencia.ts) cada um aparece no seu atraso:
+   --at é a posição do pedaço no texto digitado, --i a linha, --lp-seq-start o começo do trecho dentro do bloco. */
+.lp-seq .lp-tk,
+.lp-seq .lp-line {
+  opacity: 0;
+}
+
+.lp-line-block {
+  display: block;
+}
+
+.lp-seq[data-run] .lp-tk {
+  opacity: 1;
+  animation: lp-type-in var(--lp-type-char) steps(1, end) backwards;
+  animation-delay: calc(var(--lp-seq-start, 0ms) + var(--at) * var(--lp-type-char));
+}
+
+.lp-seq[data-run] .lp-line {
+  opacity: 1;
+  animation: lp-line-in var(--lp-state) var(--lp-ease-out) backwards;
+  animation-delay: calc(var(--lp-seq-start, 0ms) + var(--i) * var(--lp-seq-step));
+}
+
+@keyframes lp-type-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lp-line-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* Passos numerados e respostas do terminal: um de cada vez, com pausa */
+.lp-seq-steps {
+  --lp-seq-step: var(--lp-seq-pause);
+}
+
+.lp-transcript .lp-out {
+  --lp-seq-start: var(--lp-out-start);
+}
+
+.lp-tour-panel {
+  --lp-seq-start: var(--lp-seq-gap);
+}
+
+/* Realce passageiro da linha que a legenda comenta: acende quando a linha chega e apaga */
+.lp-mark {
+  position: relative;
+  isolation: isolate;
+}
+
+.lp-mark::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--lp-row-active);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.lp-seq[data-run] .lp-mark::before {
+  animation: lp-mark-in var(--lp-mark) var(--lp-ease-color) backwards;
+  animation-delay: calc(var(--lp-seq-start, 0ms) + var(--i) * var(--lp-seq-step) + var(--lp-state));
+}
+
+@keyframes lp-mark-in {
+  0% {
+    opacity: 0;
+  }
+  25%,
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 /* ---------- Seções ---------- */
@@ -1089,5 +1180,16 @@
   }
   .lp-j-new {
     animation-name: lp-fade-in;
+  }
+  /* Trechos animados: conteúdo final de imediato, sem digitação nem deslocamento */
+  .lp-seq .lp-tk,
+  .lp-seq .lp-line,
+  .lp-seq[data-run] .lp-tk,
+  .lp-seq[data-run] .lp-line {
+    opacity: 1;
+    animation: none;
+  }
+  .lp-seq[data-run] .lp-mark::before {
+    animation: none;
   }
 }
