@@ -4,6 +4,8 @@ import { copyText } from '../lib/clipboard';
 import { LOGIN_HASH } from '../lib/landing';
 import { DOCKER_COMPOSE, DOCKER_RUN, CLIENTES_PATH, MODELO, REGRAS, PRESETS, RESPOSTAS, REPO_URL, STATEFUL } from './exemplos';
 import { PanelTour } from './PanelTour';
+import { delay, useRunOnView, vars } from './sequencia';
+import { Lines, Typed } from './Trechos';
 import { usePressFeedback } from './usePressFeedback';
 import './landing.css';
 
@@ -15,6 +17,7 @@ import './landing.css';
 export default function Landing() {
   const rootRef = useRef<HTMLDivElement>(null);
   usePressFeedback(rootRef);
+  const [stepsRef, stepsRun] = useRunOnView<HTMLOListElement>();
 
   return (
     <div className="lp" ref={rootRef}>
@@ -139,24 +142,7 @@ export default function Landing() {
                 </div>
               </dl>
             </div>
-            <figure className="lp-terminal">
-              <figcaption className="lp-terminal-head">
-                Mock stateful <code>/api/v1/usuarios</code>, chamadas em sequência
-              </figcaption>
-              <ol className="lp-transcript">
-                {STATEFUL.map((step) => (
-                  <li key={step.comando}>
-                    <pre className="lp-cmd">
-                      <span aria-hidden="true">$ </span>
-                      {step.comando}
-                    </pre>
-                    <pre className="lp-out">
-                      <span className={step.status < 300 ? 'lp-status lp-ok' : 'lp-status lp-err'}>{step.status}</span> {step.corpo}
-                    </pre>
-                  </li>
-                ))}
-              </ol>
-            </figure>
+            <Transcript />
           </div>
         </section>
 
@@ -208,19 +194,19 @@ export default function Landing() {
                 <summary className="lp-press-dim">
                   <span className="lp-chevron" aria-hidden="true" /> Prefere Docker Compose?
                 </summary>
-                <CopyBlock text={DOCKER_COMPOSE} label="o docker-compose.yml" />
+                <CopyBlock text={DOCKER_COMPOSE} label="o docker-compose.yml" lines />
               </details>
             </div>
             <div className="lp-first">
               <h3 className="lp-h3">Primeiro acesso</h3>
-              <ol className="lp-steps">
-                <li>
+              <ol className="lp-steps lp-seq lp-seq-steps" ref={stepsRef} data-run={stepsRun}>
+                <li className="lp-line" style={vars({ '--i': 0 })}>
                   Abra <code>http://localhost:3001</code>.
                 </li>
-                <li>
+                <li className="lp-line" style={vars({ '--i': 1 })}>
                   Entre com <code>admin@mockforge.com</code> e a senha de <code>ADMIN_PASSWORD</code> (mínimo 8 caracteres).
                 </li>
-                <li>
+                <li className="lp-line" style={vars({ '--i': 2 })}>
                   Sem essa variável, o MockForge gera uma senha e a mostra uma única vez em <code>docker logs mockforge</code>.
                 </li>
               </ol>
@@ -263,8 +249,49 @@ function Fact({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-/** Bloco de comando com botão de copiar (o rótulo vira "Copiado" por 2 s; leitores de tela ouvem o resultado). */
-function CopyBlock({ text, label }: { text: string; label: string }) {
+/** Transcrição do mock stateful: cada comando se digita e a resposta dele aparece em seguida, um passo depois do outro. */
+function Transcript() {
+  const [ref, run] = useRunOnView<HTMLElement>();
+  // Caracteres digitados antes de cada passo: é o que atrasa o passo seguinte.
+  const antes = STATEFUL.map((_, k) => STATEFUL.slice(0, k).reduce((soma, s) => soma + s.comando.length + 2, 0));
+
+  return (
+    <figure className="lp-terminal lp-seq" ref={ref} data-run={run}>
+      <figcaption className="lp-terminal-head">
+        Mock stateful <code>/api/v1/usuarios</code>, chamadas em sequência
+      </figcaption>
+      <ol className="lp-transcript">
+        {STATEFUL.map((step, k) => (
+          <li
+            key={step.comando}
+            style={vars({
+              '--lp-seq-start': delay({ chars: antes[k], pauses: k }),
+              '--lp-out-start': delay({ chars: antes[k] + step.comando.length + 2, pauses: k, gaps: 1 })
+            })}
+          >
+            <pre className="lp-cmd">
+              <span aria-hidden="true" className="lp-tk" style={vars({ '--at': 0 })}>
+                ${' '}
+              </span>
+              <Typed text={step.comando} />
+            </pre>
+            <pre className="lp-out lp-line" style={vars({ '--i': 0 })}>
+              <span className={step.status < 300 ? 'lp-status lp-ok' : 'lp-status lp-err'}>{step.status}</span> {step.corpo}
+            </pre>
+          </li>
+        ))}
+      </ol>
+    </figure>
+  );
+}
+
+/**
+ * Bloco de comando com botão de copiar (o rótulo vira "Copiado" por 2 s; leitores de tela ouvem o resultado). O comando
+ * se digita quando o bloco entra na tela; com `lines` (arquivo, não comando) as linhas entram em sequência. O botão
+ * copia sempre o texto inteiro.
+ */
+function CopyBlock({ text, label, lines }: { text: string; label: string; lines?: boolean }) {
+  const [ref, run] = useRunOnView<HTMLDivElement>();
   const [state, setState] = useState<'idle' | 'ok' | 'erro'>('idle');
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -277,9 +304,9 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
   };
 
   return (
-    <div className="lp-copy">
+    <div className="lp-copy lp-seq" ref={ref} data-run={run}>
       <pre className="lp-copy-code">
-        <code>{text}</code>
+        <code>{lines ? <Lines text={text} /> : <Typed text={text} />}</code>
       </pre>
       <button type="button" className="lp-btn lp-btn-primary lp-press lp-copy-btn" onClick={copy} aria-label={`Copiar ${label}`}>
         <span className="lp-swap" data-state={state}>
@@ -298,19 +325,41 @@ function CopyBlock({ text, label }: { text: string; label: string }) {
 type Json = Record<string, string | number | boolean>;
 
 /** Linhas de um objeto JSON com cores do editor do painel (Monaco, tema vs-dark). */
-function JsonLines({ data, active, onHover, keyed }: { data: Json; active: string | null; onHover: (k: string | null) => void; keyed?: number }) {
+function JsonLines({
+  data,
+  active,
+  onHover,
+  keyed,
+  mark
+}: {
+  data: Json;
+  active: string | null;
+  onHover: (k: string | null) => void;
+  keyed?: number;
+  /** Chaves que ganham um realce passageiro quando a linha chega (o que a legenda comenta). */
+  mark?: string[];
+}) {
   const entries = Object.entries(data);
   return (
     <code className="lp-json" onMouseLeave={() => onHover(null)}>
-      <span className="lp-json-line">{'{'}</span>
+      <span className="lp-json-line lp-line" style={vars({ '--i': 0 })}>
+        {'{'}
+      </span>
       {entries.map(([k, v], i) => (
-        <span key={k} className={`lp-json-line ${active === k ? 'is-active' : ''}`} onMouseEnter={() => onHover(k)}>
+        <span
+          key={k}
+          className={`lp-json-line lp-line ${active === k ? 'is-active' : ''} ${mark?.includes(k) ? 'lp-mark' : ''}`}
+          style={vars({ '--i': i + 1 })}
+          onMouseEnter={() => onHover(k)}
+        >
           {'  '}
           <span className="lp-j-key">"{k}"</span>: <JsonValue value={v} keyed={keyed} />
           {i < entries.length - 1 ? ',' : ''}
         </span>
       ))}
-      <span className="lp-json-line">{'}'}</span>
+      <span className="lp-json-line lp-line" style={vars({ '--i': entries.length + 1 })}>
+        {'}'}
+      </span>
     </code>
   );
 }
@@ -326,17 +375,31 @@ function JsonValue({ value, keyed }: { value: string | number | boolean; keyed?:
   );
 }
 
-/** O que entra (modelo) e o que sai (respostas reais gravadas), lado a lado, com a mesma chave destacada nos dois. */
+/** Chaves que a legenda do exemplo comenta: ganham o realce quando a resposta chega. */
+const CHAVES_CONFERIDAS = ['cpf', 'cnpj'];
+
+/**
+ * O que entra (modelo) e o que sai (respostas reais gravadas), lado a lado, com a mesma chave destacada nos dois.
+ * Ao entrar na tela: as linhas do modelo entram, o curl se digita e só então a resposta aparece.
+ */
 function HeroExample() {
   const [idx, setIdx] = useState(0);
   const [active, setActive] = useState<string | null>(null);
   const resposta = RESPOSTAS[idx];
+  const [ref, run] = useRunOnView<HTMLElement>();
+  const linhasModelo = Object.keys(MODELO).length + 2;
+  const curl = `curl localhost:3001${CLIENTES_PATH}`;
+  const curlStart = delay({ lines: linhasModelo, gaps: 1 });
+  const respostaStart = delay({ lines: linhasModelo, gaps: 2, chars: curl.length + 2 });
 
   return (
-    <figure className="lp-example" aria-labelledby="lp-example-cap">
+    <figure className="lp-example lp-seq" aria-labelledby="lp-example-cap" ref={ref} data-run={run}>
       <div className="lp-example-call">
-        <pre className="lp-example-curl">
-          <span aria-hidden="true">$ </span>curl localhost:3001{CLIENTES_PATH}
+        <pre className="lp-example-curl" style={vars({ '--lp-seq-start': curlStart })}>
+          <span aria-hidden="true" className="lp-tk" style={vars({ '--at': 0 })}>
+            ${' '}
+          </span>
+          <Typed text={curl} />
         </pre>
         <button type="button" className="lp-btn lp-btn-ghost lp-btn-sm lp-press" onClick={() => setIdx((i) => (i + 1) % RESPOSTAS.length)}>
           <RotateCcw size={14} aria-hidden="true" /> Chamar de novo
@@ -349,7 +412,7 @@ function HeroExample() {
             <JsonLines data={MODELO} active={active} onHover={setActive} />
           </pre>
         </div>
-        <div className="lp-pane lp-pane-out">
+        <div className="lp-pane lp-pane-out" style={vars({ '--lp-seq-start': respostaStart })}>
           <div className="lp-pane-head">
             <span>
               Resposta <span className="lp-status lp-ok">200</span>
@@ -359,7 +422,7 @@ function HeroExample() {
             </span>
           </div>
           <pre className="lp-pane-body">
-            <JsonLines data={resposta} active={active} onHover={setActive} keyed={idx} />
+            <JsonLines data={resposta} active={active} onHover={setActive} keyed={idx} mark={CHAVES_CONFERIDAS} />
           </pre>
         </div>
       </div>
