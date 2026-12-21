@@ -26,7 +26,9 @@ import {
 } from 'lucide-react';
 import { MODE_LABELS } from '../constants';
 import { ERRO_CAOS, LOGS, MOCKS, PLAYGROUND, STATS } from './exemplos';
+import { useRunOnView, vars } from './sequencia';
 import { Tabs } from './Tabs';
+import { Lines } from './Trechos';
 
 type Tela = 'rota' | 'playground' | 'telemetria';
 
@@ -60,11 +62,13 @@ export function PanelTour() {
   const [tela, setTela] = useState<Tela>('rota');
   const aberto = ABERTO[tela];
   const mock = MOCKS.find((m) => m.path === aberto.path)!;
+  // Liga uma vez, quando o painel entra na tela; depois, cada troca de aba monta a tela de novo e a sequência dela roda.
+  const [ref, run] = useRunOnView<HTMLDivElement>();
 
   return (
     <div className="lp-tour">
       <Tabs tabs={TELAS} value={tela} onChange={setTela} label="Telas do painel" idPrefix="lp-tour" />
-      <div id="lp-tour-panel" role="tabpanel" aria-labelledby={`lp-tour-tab-${tela}`} className="lp-tour-panel">
+      <div id="lp-tour-panel" role="tabpanel" aria-labelledby={`lp-tour-tab-${tela}`} className="lp-tour-panel lp-seq" ref={ref} data-run={run}>
         <div className="lp-shot-scroll">
           <div className="lp-shot" key={tela} inert aria-hidden="true">
             <header className="header">
@@ -209,7 +213,9 @@ function Legenda({ tela }: { tela: Tela }) {
           de 0 a 100%. Quando a falha sai, o cliente recebe:
         </p>
         <pre className="lp-code-small">
-          <code>{ERRO_CAOS}</code>
+          <code>
+            <Lines text={ERRO_CAOS} />
+          </code>
         </pre>
       </div>
     );
@@ -323,7 +329,7 @@ function TelaPlayground() {
       </div>
       <div className="editor-frame lp-monaco">
         {linhas.map((linha, i) => (
-          <div key={i} className="lp-monaco-line">
+          <div key={i} className="lp-monaco-line lp-line" style={vars({ '--i': i })}>
             <span className="lp-monaco-n">{i + 1}</span>
             <span className="lp-monaco-t">{colorir(linha)}</span>
           </div>
@@ -385,7 +391,7 @@ function TelaTelemetria() {
           </thead>
           <tbody>
             {LOGS.map((log, i) => (
-              <tr key={i}>
+              <tr key={i} className="lp-line" style={vars({ '--i': i })}>
                 <td className="font-mono">{log.hora}</td>
                 <td>
                   <span className={`method-badge ${log.method.toLowerCase()}`}>{log.method}</span>
