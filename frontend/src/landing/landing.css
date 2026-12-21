@@ -1181,13 +1181,14 @@
   .lp-j-new {
     animation-name: lp-fade-in;
   }
-  /* Trechos animados: conteúdo final de imediato, sem digitação nem deslocamento */
-  .lp-seq .lp-tk,
-  .lp-seq .lp-line,
-  .lp-seq[data-run] .lp-tk,
+  /* Trechos animados: continuam entrando em sequência, uma vez, mas só por opacidade. O texto digitado aparece
+     inteiro de uma vez (sem caractere a caractere) no começo do trecho, e as linhas entram sem deslocamento. */
+  .lp-seq[data-run] .lp-tk {
+    animation: lp-type-in var(--lp-state) var(--lp-ease-out) backwards;
+    animation-delay: var(--lp-seq-start, 0ms);
+  }
   .lp-seq[data-run] .lp-line {
-    opacity: 1;
-    animation: none;
+    animation-name: lp-type-in;
   }
   .lp-seq[data-run] .lp-mark::before {
     animation: none;
