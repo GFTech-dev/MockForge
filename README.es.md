@@ -146,24 +146,23 @@ npm run dev
 
 ---
 
-### 4. Railway
+### 4. Instancia publicada (Pilar)
 
-Instancia en producción: **https://mockforge-production-9f1db2c2.up.railway.app** (proyecto `mockforge` en Railway,
-despliegue automático desde la rama `main`).
+Instancia en producción: **https://mockforge.apps.gftech.dev.br** (staging:
+https://mockforge-staging.apps.gftech.dev.br). Corre en el clúster de Pilar y la publica el pipeline de Pilar:
+`develop` → `release` → `main`, con Pilar promoviendo la misma imagen de un entorno al siguiente.
 
-- **Build:** el `Dockerfile` de la raíz. Healthcheck `/_admin/health`, reinicio ante fallo (5 intentos).
-- **Volumen** en `/data`, con `DB_PATH=/data/mockforge.db`. El volumen se monta como root y la imagen corre como
-  `node`, así que use `RAILWAY_RUN_UID=0`.
-- **Variables:** `PORT=3001` (Railway inyecta `PORT`; fíjelo para que coincida con el puerto del dominio),
-  `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<red desde la que conecta el proxy de Railway>` (`true` ahora vale solo loopback y `10.42.0.0/16`). `ALLOWED_ORIGIN` queda vacío: panel y API
+- **Build:** `apps/web/Dockerfile`, construido por `build.yml`. El contenedor escucha en el puerto `8080`.
+  Comprobación de salud en `/_admin/health`.
+- **Base de datos:** el servicio tiene un componente `postgres` (`catalog.yaml`). MockForge usa Postgres cuando
+  `DATABASE_URL` está definida, así que no hace falta volumen.
+- **Variables:** `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true` y `TRUST_PROXY` (vacío o `true` cubre
+  loopback y `10.42.0.0/16`, desde donde conecta el Traefik del clúster). `ALLOWED_ORIGIN` queda vacío: panel y API
   comparten dominio.
-- **Página de presentación:** `LANDING_PAGE=true` (y `PUBLIC_URL=https://mockforge-production-9f1db2c2.up.railway.app`
-  para las vistas previas de enlaces). Railway reinicia el servicio al guardar la variable; no hace falta otro build.
-- **Acceso:** `admin@mockforge.com` con la contraseña de `ADMIN_PASSWORD`. Los valores de `ADMIN_PASSWORD` y
-  `JWT_SECRET` están en `.env.railway` en la raíz del clon local (fuera de git). La contraseña solo vale en el primer
+- **Página de presentación:** `LANDING_PAGE=true` (y `PUBLIC_URL=https://mockforge.apps.gftech.dev.br` para las
+  vistas previas de enlaces). Se lee cuando arranca el servidor; no hace falta otro build.
+- **Acceso:** `admin@mockforge.com` con la contraseña de `ADMIN_PASSWORD`. La contraseña solo vale en el primer
   arranque; después, cámbiela en **Ajustes & Conta**.
-- **CLI:** `railway variable set ...`; en Git Bash de Windows, anteponga `MSYS_NO_PATHCONV=1` a cualquier comando con
-  una ruta (`/data`), si no se convierte en `C:/Program Files/Git/data`.
 
 ---
 
