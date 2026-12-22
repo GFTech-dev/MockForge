@@ -175,23 +175,23 @@ Requer Node.js 22.13 ou superior (o banco usa o SQLite embutido no Node, sem dep
 
 ---
 
-### 4. Railway
+### 4. Instância publicada (Pilar)
 
-Instância em produção: **https://mockforge-production-9f1db2c2.up.railway.app** (projeto `mockforge` no Railway,
-deploy automático da branch `main`).
+Instância em produção: **https://mockforge.apps.gftech.dev.br** (homologação:
+https://mockforge-staging.apps.gftech.dev.br). Roda no cluster do Pilar e é publicada pelo pipeline do Pilar:
+`develop` → `release` → `main`, com o Pilar promovendo a mesma imagem de um ambiente para o seguinte.
 
-- **Build:** o `Dockerfile` da raiz. Healthcheck `/_admin/health`, reinício em falha (5 tentativas).
-- **Volume** em `/data`, com `DB_PATH=/data/mockforge.db`. Como o volume chega com dono root e a imagem roda como
-  `node`, use `RAILWAY_RUN_UID=0`.
-- **Variáveis:** `PORT=3001` (o Railway injeta `PORT`; fixe para bater com a porta do domínio), `ADMIN_PASSWORD`,
-  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<rede de onde o proxy do Railway conecta>` (`true` agora vale só loopback e `10.42.0.0/16`). `ALLOWED_ORIGIN` fica vazio: painel e API estão no mesmo domínio.
-- **Página de apresentação:** `LANDING_PAGE=true` (e `PUBLIC_URL=https://mockforge-production-9f1db2c2.up.railway.app` para
-  a pré-visualização de links). O Railway reinicia o serviço ao salvar a variável; não precisa de novo build.
-- **Login:** `admin@mockforge.com`, com a senha de `ADMIN_PASSWORD`. Os valores de `ADMIN_PASSWORD` e `JWT_SECRET`
-  estão em `.env.railway` na raiz do clone local (fora do git). A senha só vale no primeiro boot: depois, troque em
-  **Ajustes & Conta**.
-- **Pela CLI:** `railway variable set ...`; no Git Bash do Windows, prefixe com `MSYS_NO_PATHCONV=1` qualquer comando
-  com caminho (`/data`), senão ele vira `C:/Program Files/Git/data`.
+- **Build:** `apps/web/Dockerfile`, montado pelo `build.yml`. O contêiner escuta na porta `8080`. Verificação de
+  saúde em `/_admin/health`.
+- **Banco:** o serviço tem um componente `postgres` (`catalog.yaml`). O MockForge usa o Postgres quando
+  `DATABASE_URL` está definida, então não precisa de volume.
+- **Variáveis:** `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true` e `TRUST_PROXY` (vazio ou `true` cobre
+  loopback e `10.42.0.0/16`, de onde o Traefik do cluster conecta). `ALLOWED_ORIGIN` fica vazio: painel e API estão
+  no mesmo domínio.
+- **Página de apresentação:** `LANDING_PAGE=true` (e `PUBLIC_URL=https://mockforge.apps.gftech.dev.br` para a
+  pré-visualização de links). É lida quando o servidor sobe; não precisa de novo build.
+- **Login:** `admin@mockforge.com`, com a senha de `ADMIN_PASSWORD`. A senha só vale no primeiro boot: depois,
+  troque em **Ajustes & Conta**.
 
 ---
 

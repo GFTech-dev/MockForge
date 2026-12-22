@@ -171,23 +171,23 @@ Requires Node.js 22.13+ (the database uses Node's built-in SQLite, no native dep
 
 ---
 
-### 4. Railway
+### 4. Hosted instance (Pilar)
 
-Production instance: **https://mockforge-production-9f1db2c2.up.railway.app** (Railway project `mockforge`,
-auto-deployed from the `main` branch).
+Production instance: **https://mockforge.apps.gftech.dev.br** (staging:
+https://mockforge-staging.apps.gftech.dev.br). It runs on the Pilar cluster and is published by the Pilar pipeline:
+`develop` → `release` → `main`, with Pilar promoting the same image from one environment to the next.
 
-- **Build:** the root `Dockerfile`. Healthcheck `/_admin/health`, restart on failure (5 retries).
-- **Volume** at `/data`, with `DB_PATH=/data/mockforge.db`. The volume is mounted as root and the image runs as
-  `node`, so set `RAILWAY_RUN_UID=0`.
-- **Variables:** `PORT=3001` (Railway injects `PORT`; pin it to match the domain's target port), `ADMIN_PASSWORD`,
-  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<network the Railway proxy connects from>` (`true` now means only loopback and `10.42.0.0/16`). `ALLOWED_ORIGIN` stays empty: dashboard and API share one domain.
-- **Presentation page:** `LANDING_PAGE=true` (plus `PUBLIC_URL=https://mockforge-production-9f1db2c2.up.railway.app` for
-  link previews). Railway restarts the service when the variable is saved; no new build needed.
-- **Login:** `admin@mockforge.com` with the `ADMIN_PASSWORD` password. The `ADMIN_PASSWORD` and `JWT_SECRET` values
-  are in `.env.railway` at the root of the local clone (not in git). The password only applies on first boot;
+- **Build:** `apps/web/Dockerfile`, built by `build.yml`. The container listens on port `8080`. Health check
+  `/_admin/health`.
+- **Database:** the service has a `postgres` component (`catalog.yaml`). MockForge uses Postgres when `DATABASE_URL`
+  is set, so no volume is needed.
+- **Variables:** `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true` and `TRUST_PROXY` (empty or `true` covers
+  loopback and `10.42.0.0/16`, where the cluster Traefik connects from). `ALLOWED_ORIGIN` stays empty: dashboard and
+  API share one domain.
+- **Presentation page:** `LANDING_PAGE=true` (plus `PUBLIC_URL=https://mockforge.apps.gftech.dev.br` for link
+  previews). It is read when the server starts; no new build needed.
+- **Login:** `admin@mockforge.com` with the `ADMIN_PASSWORD` password. The password only applies on first boot;
   afterwards change it under **Ajustes & Conta**.
-- **CLI:** `railway variable set ...`; in Git Bash on Windows, prefix any command with a path (`/data`) with
-  `MSYS_NO_PATHCONV=1`, otherwise it becomes `C:/Program Files/Git/data`.
 
 ---
 
