@@ -3,7 +3,8 @@ import { useEffect, useRef, useState, type CSSProperties } from 'react';
 /**
  * Trechos animados da landing (comando, JSON, transcrição): o texto inteiro está sempre no HTML, na posição final;
  * a animação é só CSS (opacity e transform, em landing.css) e roda uma vez, quando o bloco `.lp-seq` entra na tela
- * e ganha `data-run`. Com prefers-reduced-motion o CSS mostra tudo de imediato.
+ * e ganha `data-run`. Com prefers-reduced-motion a sequência continua, mas só por opacidade: o texto digitado
+ * aparece inteiro de uma vez e as linhas entram sem deslocamento.
  */
 
 /** Variáveis CSS (--at, --i, --lp-seq-start...) no atributo style. */
