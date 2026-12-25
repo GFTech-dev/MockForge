@@ -51,6 +51,8 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
+  const [ssoEnabled, setSsoEnabled] = useState(false);
+  const [unlinkPassword, setUnlinkPassword] = useState('');
 
   // Workspace
   const [wsName, setWsName] = useState('');
@@ -68,6 +70,10 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
   useEffect(() => {
     fetchWorkspaces();
     if (user.role === 'admin') fetchUsers();
+    apiFetch('/_admin/auth/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((config) => setSsoEnabled(Boolean(config?.sso?.enabled)))
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -128,6 +134,50 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
     } catch (e) {
       showNotification('Erro na requisição', 'error');
     }
+  };
+
+  const handleUnlinkSso = async (e: FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await apiFetch('/_admin/auth/sso/unlink', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ currentPassword: unlinkPassword })
+      });
+      if (res.ok) {
+        showNotification('Conta desvinculada do SSO. Agora você entra só com e-mail e senha.', 'success');
+        setUnlinkPassword('');
+        if (onWorkspacesChange) onWorkspacesChange(); // recarrega a conta
+      } else {
+        const d = await res.json();
+        showNotification(`Erro: ${d.error}`, 'error');
+      }
+    } catch (e) {
+      showNotification('Erro na requisição', 'error');
+    }
+  };
+
+  const handleUserStatus = (target: User) => {
+    const disabling = !target.disabledAt;
+    setConfirmDialog({
+      msg: disabling
+        ? `Desativar ${target.name}? A conta deixa de entrar, as sessões dela caem e os mocks dos workspaces dela saem do ar. Nada é apagado.`
+        : `Reativar ${target.name}? A conta volta a entrar e os mocks dela voltam a responder.`,
+      onConfirm: async () => {
+        const res = await apiFetch(`/_admin/users/${target.id}/status`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ disabled: disabling })
+        });
+        if (res.ok) {
+          showNotification(disabling ? 'Conta desativada.' : 'Conta reativada.', 'success');
+          fetchUsers();
+        } else {
+          const d = await res.json().catch(() => ({}));
+          showNotification(`Erro: ${d.error ?? 'falha na requisição'}`, 'error');
+        }
+      }
+    });
   };
 
   const handleCreateWs = async (e: FormEvent) => {
@@ -194,7 +244,7 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
 
   const handleDeleteUser = (id: string) => {
     setConfirmDialog({
-      msg: 'Deseja realmente remover este usuário?',
+      msg: 'Deseja realmente remover este usuário? Os workspaces de que ele é dono e os mocks deles são apagados junto.',
       onConfirm: async () => {
         const res = await apiFetch(`/_admin/users/${id}`, { method: 'DELETE' });
         if (res.ok) fetchUsers();
@@ -322,6 +372,37 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                   </div>
                 </dl>
               </div>
+              {ssoEnabled && (
+                <div className="card-panel">
+                  <h3 className="card-title" style={{ marginBottom: '1rem' }}>Entrada pelo SSO</h3>
+                  {user.ssoLinked ? (
+                    <>
+                      <p className="field-hint" style={{ marginBottom: '1rem' }}>
+                        Esta conta está vinculada ao GFTech SSO.
+                        {user.hasPassword ? ' Para desvincular, confirme a sua senha: a conta passa a entrar só com e-mail e senha.' : ' Ela não tem senha, por isso não pode ser desvinculada.'}
+                      </p>
+                      {Boolean(user.hasPassword) && (
+                        <form onSubmit={handleUnlinkSso} style={{ display: 'flex', gap: '1rem', alignItems: 'flex-end' }}>
+                          <div className="form-group" style={{ flex: 1 }}>
+                            <label htmlFor="unlink-password">Senha Atual</label>
+                            <input id="unlink-password" name="unlinkPassword" className="form-control" type="password" autoComplete="current-password" required value={unlinkPassword} onChange={e => setUnlinkPassword(e.target.value)} />
+                          </div>
+                          <button type="submit" className="btn-secondary" style={{ height: '34px' }}>Desvincular do SSO</button>
+                        </form>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <p className="field-hint" style={{ marginBottom: '1rem' }}>
+                        Vincule a sua conta do GFTech SSO para entrar também por ele. Você é levado ao SSO e volta para cá.
+                      </p>
+                      {/* Link comum: o navegador segue os redirecionamentos até o SSO e volta. */}
+                      <a href="/_admin/auth/sso/link/start" className="btn-primary" style={{ width: 'fit-content', textDecoration: 'none' }}>Vincular ao GFTech SSO</a>
+                    </>
+                  )}
+                </div>
+              )}
+              {Boolean(user.hasPassword ?? 1) && (
               <div className="card-panel">
                 <h3 className="card-title" style={{ marginBottom: '1rem' }}>Alterar Senha</h3>
                 <form onSubmit={handlePasswordChange} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -345,6 +426,7 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                   <button type="submit" className="btn-primary" style={{ marginTop: '0.5rem', width: 'fit-content' }}>Atualizar Senha</button>
                 </form>
               </div>
+              )}
               </div>
             )}
 
@@ -487,6 +569,8 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                         <th>Nome</th>
                         <th>Email</th>
                         <th>Perfil</th>
+                        <th>Situação</th>
+                        <th>Uso</th>
                         <th style={{ textAlign: 'right' }}>Ações</th>
                       </tr>
                     </thead>
@@ -496,7 +580,17 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                           <td>{u.name}</td>
                           <td>{u.email}</td>
                           <td><span className="mode-badge">{u.role}</span></td>
+                          <td>
+                            {u.disabledAt ? 'Desativada' : u.emailVerified ? 'Ativa' : 'E-mail não confirmado'}
+                            {u.ssoLinked ? ' · SSO' : ''}
+                          </td>
+                          <td>{u.workspaceCount ?? 0} workspace(s), {u.endpointCount ?? 0} mock(s)</td>
                           <td style={{ textAlign: 'right' }}>
+                            {u.id !== user.id && (
+                              <button onClick={() => handleUserStatus(u)} className="btn-secondary btn-sm" style={{ marginRight: '8px' }}>
+                                {u.disabledAt ? 'Reativar' : 'Desativar'}
+                              </button>
+                            )}
                             {u.id !== user.id && (
                               <button onClick={() => handleDeleteUser(u.id)} aria-label={`Excluir o usuário ${u.name}`} title="Excluir usuário" style={{ background: 'transparent', border: 'none', color: 'var(--method-delete)', cursor: 'pointer', padding: '4px' }}>
                                 <Trash2 size={16} />

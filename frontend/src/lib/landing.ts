@@ -14,8 +14,9 @@ export const LOGIN_HASH = '#entrar';
 
 function wantsLanding(): boolean {
   if (!landingEnabled()) return false;
-  // Volta do SSO com erro (/?sso_erro=...): a mensagem fica no login.
-  if (new URLSearchParams(window.location.search).has('sso_erro')) return false;
+  // Volta do SSO com erro (/?sso_erro=...) e links dos e-mails (/?confirmar=..., /?redefinir=...): quem trata é o login.
+  const params = new URLSearchParams(window.location.search);
+  if (['sso_erro', 'confirmar', 'redefinir'].some((key) => params.has(key))) return false;
   return window.location.hash !== LOGIN_HASH;
 }
 

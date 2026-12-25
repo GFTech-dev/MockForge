@@ -40,6 +40,19 @@ export const resetPasswordBody = z.object({
   newPassword: password
 });
 
+// --- Cadastro público ---
+
+/** Senha escolhida no cadastro e na redefinição por e-mail (mais longa que o mínimo antigo do painel). */
+const publicPassword = z.string().min(8, 'A senha deve ter no mínimo 8 caracteres.').max(200);
+const linkToken = z.string().min(20, 'Link inválido.').max(200, 'Link inválido.');
+
+export const signupBody = z.object({ email });
+export const confirmSignupBody = z.object({ token: linkToken, name, password: publicPassword });
+export const forgotPasswordBody = z.object({ email });
+export const resetWithTokenBody = z.object({ token: linkToken, newPassword: publicPassword });
+export const unlinkSsoBody = z.object({ currentPassword: z.string().min(1, 'Informe a senha atual.').max(200) });
+export const userStatusBody = z.object({ disabled: z.boolean() });
+
 // --- Endpoints de mock ---
 
 export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ALL'] as const;

@@ -1,5 +1,6 @@
 import pg from 'pg';
 import type { Db } from './database';
+import { ACCOUNT_TABLES, markExistingRows } from './contas';
 
 /**
  * Driver Postgres (pacote pg), usado quando DATABASE_URL está definida. Traduz o SQL das rotas, escrito para o
@@ -207,4 +208,25 @@ export async function createSchema(db: Db) {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS tokenVersion INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS failedLoginSince TEXT;
   `);
+
+  // Cadastro público (veja db/contas.ts): só colunas e tabelas novas; nada é apagado nem reescrito.
+  const semConfirmacao = !(await hasColumn(db, 'users', 'emailVerified'));
+  const semRaiz = !(await hasColumn(db, 'workspaces', 'rootPaths'));
+  await db.exec(`
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS emailVerified INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS ssoSub TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS disabledAt TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS selfSignup INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS rootPaths INTEGER NOT NULL DEFAULT 0;
+  `);
+  await db.exec(ACCOUNT_TABLES);
+  await markExistingRows(db, { users: semConfirmacao, workspaces: semRaiz });
+}
+
+async function hasColumn(db: Db, table: string, column: string): Promise<boolean> {
+  const row = await db.get(
+    'SELECT 1 AS ok FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?',
+    [table, column]
+  );
+  return Boolean(row);
 }

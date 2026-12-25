@@ -12,6 +12,8 @@ import {
 } from '../engine/mockGenerator';
 import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
+import { createOwnWorkspace, deleteWorkspaceData, workspacesOf, workspaceView } from '../auth/accounts';
+import { accountRestricted, publicMode, quotas, workspaceLimited } from '../quotas';
 import { passwordClosed } from '../auth/sso';
 import { issueSession, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS } from '../auth/session';
 import { perClientMax } from '../rateLimit';
@@ -36,7 +38,8 @@ import {
   logsQuery,
   parseOr400,
   schemaOnlyBody,
-  updateEndpointBody
+  updateEndpointBody,
+  userStatusBody
 } from '../validation';
 
 const MAX_ENDPOINT_VERSIONS = 20;
@@ -70,14 +73,27 @@ async function snapshotEndpointVersion(db: Db, endpoint: any, changedBy: string 
   `, [endpoint.id, endpoint.id, MAX_ENDPOINT_VERSIONS]);
 }
 
-async function workspacesOf(db: Db, userId: string) {
-  return db.all(`
-    SELECT w.*, wm.role as memberRole
-    FROM workspaces w
-    JOIN workspace_members wm ON w.id = wm.workspaceId
-    WHERE wm.userId = ?
-    ORDER BY w.createdAt ASC
-  `, [userId]);
+/** Colunas da conta que o painel recebe (nunca o hash da senha nem o `sub` do SSO). */
+const ACCOUNT_COLUMNS = `id, name, email, role, createdAt, emailVerified, disabledAt,
+  CASE WHEN ssoSub IS NULL THEN 0 ELSE 1 END as ssoLinked,
+  CASE WHEN password = '' THEN 0 ELSE 1 END as hasPassword`;
+
+/**
+ * Cotas do workspace de uma conta pública (veja quotas.ts): quantidade de mocks e tamanho do modelo. Devolve a mensagem do limite estourado, ou null quando cabe.
+ */
+async function endpointQuotaError(db: Db, workspaceId: string, adding: number, texts: Array<string | null | undefined>): Promise<string | null> {
+  if (!(await workspaceLimited(db, workspaceId))) return null;
+  const q = quotas();
+  if (texts.some((t) => (t?.length ?? 0) > q.schemaChars)) {
+    return `O modelo JSON e a resposta estática de um mock podem ter até ${q.schemaChars} caracteres nesta instância.`;
+  }
+  if (adding > 0) {
+    const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM endpoints WHERE workspaceId = ?', [workspaceId]))!;
+    if (count + adding > q.endpointsPerWorkspace) {
+      return `Limite de ${q.endpointsPerWorkspace} mocks por workspace atingido nesta instância.`;
+    }
+  }
+  return null;
 }
 
 function isSecureRequest(request: FastifyRequest, forceSecure: boolean) {
@@ -88,6 +104,8 @@ const normalizePath = (p: string) => (p.startsWith('/') ? p : `/${p}`);
 
 export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure: boolean }) {
   const auth = { preHandler: [fastify.authenticate] };
+  // Rotas que criam coisas: limite próprio por cliente, além do geral.
+  const creating = (max: number) => ({ ...auth, config: { rateLimit: { max: perClientMax(max), timeWindow: '1 minute' } } });
   const requireAdmin = (request: FastifyRequest, reply: FastifyReply) => {
     if (request.user.role !== 'admin') {
       reply.status(403).send({ error: 'Acesso negado. Requer perfil de Administrador.' });
@@ -115,7 +133,8 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (locked > 0) return tooMany(locked);
 
     const user = await db.get('SELECT * FROM users WHERE email = ?', [body.email]);
-    const usable = user && !accountLocked(user);
+    // Conta desativada e conta sem senha (só SSO) respondem o mesmo 401 de senha errada.
+    const usable = user && !accountLocked(user) && !user.disabledAt && Boolean(user.password);
     let passwordOk = false;
     if (usable) passwordOk = await bcrypt.compare(body.password, user.password);
     else await bcrypt.compare(body.password, DUMMY_HASH);
@@ -132,7 +151,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     issueSession(fastify, reply, user, { secure: isSecureRequest(request, opts.cookieSecure), maxAgeSeconds: SESSION_MAX_AGE_SECONDS.password });
 
     return reply.send({
-      user: { id: user.id, name: user.name, email: user.email, role: user.role, createdAt: user.createdAt },
+      user: await db.get(`SELECT ${ACCOUNT_COLUMNS} FROM users WHERE id = ?`, [user.id]),
       workspaces: await workspacesOf(db, user.id)
     });
   });
@@ -153,7 +172,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
 
   fastify.get('/_admin/auth/me', auth, async (request, reply) => {
     const db = await getDb();
-    const user = await db.get('SELECT id, name, email, role, createdAt FROM users WHERE id = ?', [request.user.id]);
+    const user = await db.get(`SELECT ${ACCOUNT_COLUMNS} FROM users WHERE id = ?`, [request.user.id]);
     if (!user) return reply.status(401).send({ error: 'Sessão inválida.' });
     return reply.send({ user, workspaces: await workspacesOf(db, user.id) });
   });
@@ -164,6 +183,9 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const db = await getDb();
 
     const user = await db.get('SELECT * FROM users WHERE id = ?', [request.user.id]);
+    if (user && !user.password) {
+      return reply.status(400).send({ error: 'Esta conta entra pelo SSO e ainda não tem senha. Saia e use "Esqueci minha senha" para criar uma.' });
+    }
     if (!user || !(await bcrypt.compare(body.currentPassword, user.password))) {
       return reply.status(400).send({ error: 'Senha atual incorreta.' });
     }
@@ -179,7 +201,32 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
   fastify.get('/_admin/users', auth, async (request, reply) => {
     if (!requireAdmin(request, reply)) return;
     const db = await getDb();
-    return db.all('SELECT id, name, email, role, createdAt FROM users ORDER BY createdAt DESC');
+    // Com o que o administrador precisa para moderar: estado da conta e quanto ela ocupa.
+    return db.all(`
+      SELECT ${ACCOUNT_COLUMNS},
+        (SELECT COUNT(*) FROM workspaces w WHERE w.ownerId = users.id) as workspaceCount,
+        (SELECT COUNT(*) FROM endpoints e JOIN workspaces w ON w.id = e.workspaceId WHERE w.ownerId = users.id) as endpointCount
+      FROM users ORDER BY createdAt DESC
+    `);
+  });
+
+  // Moderação: desativar (ou reativar) uma conta. Desativada, ela não entra por nenhum caminho, as sessões abertas
+  // caem e os mocks dos workspaces dela param de responder. Nada é apagado.
+  fastify.put('/_admin/users/:id/status', auth, async (request, reply) => {
+    if (!requireAdmin(request, reply)) return;
+    const { id } = request.params as { id: string };
+    const body = parseOr400(userStatusBody, request.body, reply);
+    if (!body) return;
+    if (id === request.user.id) {
+      return reply.status(400).send({ error: 'Não é possível desativar o próprio usuário conectado.' });
+    }
+    const db = await getDb();
+    const result = await db.run(
+      'UPDATE users SET disabledAt = ?, tokenVersion = tokenVersion + 1, updatedAt = CURRENT_TIMESTAMP WHERE id = ?',
+      [body.disabled ? new Date().toISOString() : null, id]
+    );
+    if (result.changes === 0) return reply.status(404).send({ error: 'Usuário não encontrado.' });
+    return reply.send({ success: true, message: body.disabled ? 'Conta desativada.' : 'Conta reativada.' });
   });
 
   fastify.post('/_admin/users', auth, async (request, reply) => {
@@ -193,18 +240,25 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     }
 
     const userId = randomUUID();
-    await db.run('INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)', [
-      userId, body.name, body.email, await bcrypt.hash(body.password, 10), body.role
-    ]);
-
-    const defaultWs = await db.get('SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1');
-    if (defaultWs) {
-      await db.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING', [
-        randomUUID(), defaultWs.id, userId, 'member'
+    const passwordHash = await bcrypt.hash(body.password, 10);
+    await db.transaction(async (tx) => {
+      // emailVerified = 1: o endereço foi informado pelo administrador, que responde por ele.
+      await tx.run('INSERT INTO users (id, name, email, password, role, emailVerified) VALUES (?, ?, ?, ?, ?, 1)', [
+        userId, body.name, body.email, passwordHash, body.role
       ]);
-    }
+      await tx.run("DELETE FROM auth_tokens WHERE email = ? AND kind = 'confirm'", [body.email]);
 
-    return reply.status(201).send(await db.get('SELECT id, name, email, role, createdAt FROM users WHERE id = ?', [userId]));
+      // Entra no workspace mais antigo de quem o criou (antes era o mais antigo da instância, de quem quer que
+      // fosse). Se o administrador não é dono de nenhum, o usuário novo ganha o próprio workspace.
+      const adminWs = await tx.get<{ id: string }>('SELECT id FROM workspaces WHERE ownerId = ? ORDER BY createdAt ASC LIMIT 1', [request.user.id]);
+      if (adminWs) {
+        await tx.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [randomUUID(), adminWs.id, userId, 'member']);
+      } else {
+        await createOwnWorkspace(tx, userId, body.name, body.role === 'admin' || !publicMode());
+      }
+    });
+
+    return reply.status(201).send(await db.get(`SELECT ${ACCOUNT_COLUMNS} FROM users WHERE id = ?`, [userId]));
   });
 
   fastify.delete('/_admin/users/:id', auth, async (request, reply) => {
@@ -214,8 +268,17 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
       return reply.status(400).send({ error: 'Não é possível remover o próprio usuário conectado.' });
     }
     const db = await getDb();
-    await db.run('DELETE FROM workspace_members WHERE userId = ?', [id]);
-    await db.run('DELETE FROM users WHERE id = ?', [id]);
+    // Os workspaces de que ele é dono vão junto (no Postgres a chave estrangeira já os apagava, deixando os mocks
+    // órfãos; no SQLite ficavam sem dono). Numa transação só.
+    const removed: string[] = [];
+    await db.transaction(async (tx) => {
+      const owned = await tx.all<{ id: string }>('SELECT id FROM workspaces WHERE ownerId = ?', [id]);
+      for (const ws of owned) removed.push(...(await deleteWorkspaceData(tx, ws.id)));
+      await tx.run('DELETE FROM workspace_members WHERE userId = ?', [id]);
+      await tx.run('DELETE FROM auth_tokens WHERE userId = ?', [id]);
+      await tx.run('DELETE FROM users WHERE id = ?', [id]);
+    });
+    removed.forEach(forgetRoute);
     return reply.send({ success: true, message: 'Usuário removido.' });
   });
 
@@ -225,16 +288,27 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     return workspacesOf(db, request.user.id);
   });
 
-  fastify.post('/_admin/workspaces', auth, async (request, reply) => {
+  fastify.post('/_admin/workspaces', creating(30), async (request, reply) => {
     const body = parseOr400(createWorkspaceBody, request.body, reply);
     if (!body) return;
     const db = await getDb();
 
+    const restricted = await accountRestricted(db, request.user.id);
+    if (restricted) {
+      const max = quotas().workspacesPerUser;
+      const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM workspaces WHERE ownerId = ?', [request.user.id]))!;
+      if (count >= max) return reply.status(403).send({ error: `Limite de ${max} workspaces por conta atingido nesta instância.` });
+    }
+
+    // O workspace de uma conta pública só responde em /w/<id>/...: os caminhos da raiz do host são de todos, e quem
+    // chegasse primeiro ficaria com eles (ou passaria na frente do mock de outra pessoa).
     const wsId = randomUUID();
-    await db.run('INSERT INTO workspaces (id, name, description, ownerId) VALUES (?, ?, ?, ?)', [wsId, body.name, body.description, request.user.id]);
+    await db.run('INSERT INTO workspaces (id, name, description, ownerId, rootPaths) VALUES (?, ?, ?, ?, ?)', [
+      wsId, body.name, body.description, request.user.id, restricted ? 0 : 1
+    ]);
     await db.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [randomUUID(), wsId, request.user.id, 'owner']);
 
-    return reply.status(201).send(await db.get('SELECT * FROM workspaces WHERE id = ?', [wsId]));
+    return reply.status(201).send(workspaceView((await db.get('SELECT * FROM workspaces WHERE id = ?', [wsId]))!));
   });
 
   fastify.delete('/_admin/workspaces/:id', auth, async (request, reply) => {
@@ -242,22 +316,22 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (!(await requireWorkspaceAccess(request, reply, id, { ownerOnly: true, message: 'Acesso negado. Apenas o dono do workspace ou um Admin podem excluí-lo.' }))) return;
     const db = await getDb();
 
-    const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM workspaces'))!;
-    if (count <= 1) {
-      return reply.status(400).send({ error: 'Não é possível excluir o único workspace restante no sistema.' });
+    // O administrador não apaga o último workspace da instância; a conta comum não apaga o último dela (a conta
+    // de quantos workspaces existem na instância não diz respeito a ela).
+    if (request.user.role === 'admin') {
+      const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM workspaces'))!;
+      if (count <= 1) {
+        return reply.status(400).send({ error: 'Não é possível excluir o único workspace restante no sistema.' });
+      }
+    } else {
+      const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM workspace_members WHERE userId = ?', [request.user.id]))!;
+      if (count <= 1) {
+        return reply.status(400).send({ error: 'Não é possível excluir o seu único workspace.' });
+      }
     }
 
     // Numa transação só: uma falha no meio não deixa o workspace pela metade.
-    const endpointIds = (await db.all<{ id: string }>('SELECT id FROM endpoints WHERE workspaceId = ?', [id])).map((e) => e.id);
-    const ofWorkspace = 'SELECT id FROM endpoints WHERE workspaceId = ?';
-    await db.transaction(async (tx) => {
-      await tx.run(`DELETE FROM records WHERE endpointId IN (${ofWorkspace})`, [id]);
-      await tx.run(`DELETE FROM endpoint_versions WHERE endpointId IN (${ofWorkspace})`, [id]);
-      await tx.run(`DELETE FROM request_logs WHERE endpointId IN (${ofWorkspace})`, [id]);
-      await tx.run('DELETE FROM endpoints WHERE workspaceId = ?', [id]);
-      await tx.run('DELETE FROM workspace_members WHERE workspaceId = ?', [id]);
-      await tx.run('DELETE FROM workspaces WHERE id = ?', [id]);
-    });
+    const endpointIds = await db.transaction((tx) => deleteWorkspaceData(tx, id));
     endpointIds.forEach(forgetRoute);
     return reply.send({ success: true, message: 'Workspace excluído com sucesso.' });
   });
@@ -294,11 +368,13 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     return endpoint;
   });
 
-  fastify.post('/_admin/endpoints', auth, async (request, reply) => {
+  fastify.post('/_admin/endpoints', creating(60), async (request, reply) => {
     const body = parseOr400(createEndpointBody, request.body, reply);
     if (!body) return;
     if (!(await requireWorkspaceAccess(request, reply, body.workspaceId))) return;
     const db = await getDb();
+    const overQuota = await endpointQuotaError(db, body.workspaceId, 1, [toJsonText(body.schema), body.staticResponse == null ? '' : toJsonText(body.staticResponse)]);
+    if (overQuota) return reply.status(403).send({ error: overQuota });
 
     const id = randomUUID();
     await db.run(`
@@ -329,6 +405,11 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     }
 
     const db = await getDb();
+    const overQuota = await endpointQuotaError(db, workspaceId, workspaceId !== existing.workspaceId ? 1 : 0, [
+      body.schema !== undefined ? toJsonText(body.schema) : '',
+      body.staticResponse != null ? toJsonText(body.staticResponse) : ''
+    ]);
+    if (overQuota) return reply.status(403).send({ error: overQuota });
     await snapshotEndpointVersion(db, existing, request.user.id);
 
     await db.run(`
@@ -394,7 +475,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     });
   });
 
-  fastify.post('/_admin/workspaces/:wsId/import', { ...auth, bodyLimit: 20 * 1024 * 1024 }, async (request, reply) => {
+  fastify.post('/_admin/workspaces/:wsId/import', { ...creating(10), bodyLimit: 20 * 1024 * 1024 }, async (request, reply) => {
     const { wsId } = request.params as { wsId: string };
     const db = await getDb();
     if (!(await db.get('SELECT id FROM workspaces WHERE id = ?', [wsId]))) return reply.status(404).send({ error: 'Workspace não encontrado.' });
@@ -404,6 +485,21 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
 
     const existing = await db.all<any>('SELECT * FROM endpoints WHERE workspaceId = ?', [wsId]);
     const byRoute = new Map(existing.map((ep) => [`${ep.method} ${ep.path}`, ep]));
+
+    // Cota: conta os mocks que a importação vai criar (os que substituem ou são ignorados não somam). Ou a
+    // importação cabe inteira, ou não entra.
+    const known = new Set(byRoute.keys());
+    let adding = 0;
+    for (const ep of body.endpoints) {
+      const key = `${ep.method} ${normalizePath(ep.path)}`;
+      if (body.onConflict === 'duplicate' || !known.has(key)) adding++;
+      known.add(key);
+    }
+    const overQuota = await endpointQuotaError(
+      db, wsId, adding,
+      body.endpoints.flatMap((ep) => [toJsonText(ep.schema), ep.staticResponse == null ? '' : toJsonText(ep.staticResponse)])
+    );
+    if (overQuota) return reply.status(403).send({ error: overQuota });
     const result = { created: 0, replaced: 0, skipped: 0 };
     const touched: string[] = [];
     const createdHere = new Set<string>();

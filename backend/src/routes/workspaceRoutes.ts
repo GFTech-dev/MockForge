@@ -6,6 +6,10 @@ import { buildOpenApiSpec } from '../engine/openapiGenerator';
 import { requireWorkspaceAccess } from '../auth/access';
 import { addMemberBody, parseOr400, resetPasswordBody } from '../validation';
 import { clearFailures } from '../auth/loginThrottle';
+import { mockBasePath } from '../auth/accounts';
+import { publicBaseUrl } from '../publicUrl';
+import { accountRestricted } from '../quotas';
+import { perClientMax } from '../rateLimit';
 
 export async function workspaceRoutes(fastify: FastifyInstance) {
   const auth = { preHandler: [fastify.authenticate] };
@@ -15,12 +19,14 @@ export async function workspaceRoutes(fastify: FastifyInstance) {
     const { wsId } = request.params as { wsId: string };
     const db = await getDb();
 
-    const workspace = await db.get('SELECT id, name, apiKey FROM workspaces WHERE id = ?', [wsId]);
+    const workspace = await db.get('SELECT id, name, apiKey, rootPaths FROM workspaces WHERE id = ?', [wsId]);
     if (!workspace) return reply.status(404).send({ error: 'Workspace não encontrado.' });
     if (!(await requireWorkspaceAccess(request, reply, wsId))) return;
 
     const endpoints = await db.all('SELECT * FROM endpoints WHERE workspaceId = ?', [wsId]);
-    return reply.send(buildOpenApiSpec(workspace, endpoints, `${request.protocol}://${request.host}`));
+    // Com PUBLIC_URL, o endereço do servidor na especificação sai dela, e não do cabeçalho Host de quem pediu.
+    const origin = publicBaseUrl() ?? `${request.protocol}://${request.host}`;
+    return reply.send(buildOpenApiSpec(workspace, endpoints, `${origin}${mockBasePath(workspace)}`));
   });
 
   fastify.get('/_admin/workspaces/:wsId/members', auth, async (request, reply) => {
@@ -35,10 +41,15 @@ export async function workspaceRoutes(fastify: FastifyInstance) {
     `, [wsId]);
   });
 
-  fastify.post('/_admin/workspaces/:wsId/members', auth, async (request, reply) => {
+  fastify.post('/_admin/workspaces/:wsId/members', { ...auth, config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } }, async (request, reply) => {
     const { wsId } = request.params as { wsId: string };
     const body = parseOr400(addMemberBody, request.body, reply);
     if (!body) return;
+    // A conta pública não põe ninguém num workspace: sem convite com aceite, a rota deixaria qualquer conta
+    // descobrir quais e-mails têm cadastro e pôr outra pessoa num workspace sem ela pedir.
+    if (await accountRestricted(await getDb(), request.user.id)) {
+      return reply.status(403).send({ error: 'Nesta instância, só o administrador adiciona membros a um workspace.' });
+    }
     if (!(await requireWorkspaceAccess(request, reply, wsId, { ownerOnly: true, message: 'Apenas donos do workspace ou administradores podem adicionar membros.' }))) return;
     const db = await getDb();
 
