@@ -10,6 +10,7 @@ import fs from 'fs';
 import { adminRoutes } from './routes/adminRoutes';
 import { SESSION_COOKIE } from './auth/session';
 import { workspaceRoutes } from './routes/workspaceRoutes';
+import { accountRoutes, signupBlockedReason } from './routes/accountRoutes';
 import { passwordClosed, ssoConfig, ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
 import { closeDb, getDb, storedJwtSecret } from './db/database';
@@ -30,6 +31,8 @@ export async function buildApp(
   } else if (!passwordClosed()) {
     app.log.warn('SSO ligado, mas o login por senha continua aberto (SSO_ONLY diferente de "true").');
   }
+  const semCadastro = signupBlockedReason();
+  if (semCadastro) app.log.warn(`SIGNUP_ENABLED=true, mas o cadastro por e-mail e senha fica desligado: ${semCadastro}.`);
 
   const db = await getDb();
   const jwtSecret = config.jwtSecret || (await storedJwtSecret());
@@ -102,12 +105,13 @@ export async function buildApp(
     } catch {
       return reply.status(401).send({ error: 'Não autorizado. Faça login novamente.' });
     }
-    const user = await db.get<{ id: string; email: string; name: string; role: string; tokenVersion: number | null }>(
-      'SELECT id, email, name, role, tokenVersion FROM users WHERE id = ?',
+    const user = await db.get<{ id: string; email: string; name: string; role: string; tokenVersion: number | null; disabledAt: string | null }>(
+      'SELECT id, email, name, role, tokenVersion, disabledAt FROM users WHERE id = ?',
       [request.user.id]
     );
     const version = Number(user?.tokenVersion ?? 0);
-    if (!user || version !== Number(request.user.tv ?? 0)) {
+    // Conta desativada pelo administrador: a sessão aberta cai na requisição seguinte.
+    if (!user || user.disabledAt || version !== Number(request.user.tv ?? 0)) {
       return reply.status(401).send({ error: 'Sessão encerrada. Faça login novamente.' });
     }
     request.user = { id: user.id, email: user.email, name: user.name, role: user.role, tv: version };
@@ -118,6 +122,7 @@ export async function buildApp(
 
   await app.register(adminRoutes, { cookieSecure: config.cookieSecure });
   await app.register(ssoRoutes, { cookieSecure: config.cookieSecure, jwtSecret });
+  await app.register(accountRoutes);
   await app.register(workspaceRoutes);
 
   const publicPath = options.publicDir ?? path.join(__dirname, '../public');
