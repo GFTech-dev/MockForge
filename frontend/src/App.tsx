@@ -23,6 +23,16 @@ import { rowsToHeaders } from './lib/endpointForm';
 import { Settings, type SettingsTab } from './Settings';
 import type { EditorTab, Endpoint, Workspace } from './types';
 
+/** Motivos com que o vínculo com o SSO volta sem ter vinculado (/?sso_vinculo=...). */
+const SSO_LINK_ERRORS: Record<string, string> = {
+  sso: 'Não foi possível vincular a conta ao SSO. Tente de novo.',
+  'sem-permissao': 'Sua conta do SSO não tem acesso ao MockForge.',
+  email: 'O SSO não confirmou o seu e-mail. Verifique o e-mail na sua conta do SSO e tente de novo.',
+  sessao: 'A sessão mudou no meio do caminho. Comece o vínculo de novo.',
+  'ja-vinculado': 'Esta conta do SSO já está vinculada a outro usuário do MockForge.',
+  'outra-conta': 'Este usuário do MockForge já está vinculado a outra conta do SSO.'
+};
+
 // Página de apresentação (só com LANDING_PAGE=true no backend): carregada à parte, fora do pacote do painel.
 const Landing = lazy(() => import('./landing/Landing'));
 
@@ -67,6 +77,24 @@ function Dashboard({ session }: { session: Session }) {
   const [isSaving, setIsSaving] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [showImport, setShowImport] = useState(false);
+
+  // Volta do vínculo com o SSO (/?sso_vinculo=...): avisa o resultado, tira o parâmetro e atualiza a conta.
+  const refreshSession = session.refresh;
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get('sso_vinculo');
+    if (!result) return;
+    params.delete('sso_vinculo');
+    const rest = params.toString();
+    window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : '') + window.location.hash);
+    if (result === 'ok') {
+      notify('Conta vinculada ao SSO. Agora você entra pelos dois caminhos.', 'success');
+      refreshSession();
+    } else {
+      notify(SSO_LINK_ERRORS[result] ?? SSO_LINK_ERRORS.sso, 'error');
+    }
+    setSettingsTab('profile');
+  }, [notify, refreshSession]);
 
   // Sem mock aberto: abre o primeiro da lista (se houver).
   useEffect(() => {
@@ -249,6 +277,7 @@ function Dashboard({ session }: { session: Session }) {
                     onChange={editor.updateForm}
                     workspaces={workspaces}
                     activeWorkspaceId={workspaceId}
+                    basePath={activeWorkspace?.mockBasePath ?? ''}
                     headerRows={editor.headerRows}
                     onHeaderRowsChange={editor.setHeaderRows}
                   />
@@ -274,6 +303,7 @@ function Dashboard({ session }: { session: Session }) {
                 {activeTab === 'playground' && (
                   <PlaygroundTab
                     key={selected?.id ?? 'new'}
+                    basePath={activeWorkspace?.mockBasePath ?? ''}
                     path={editor.form.path ?? ''}
                     defaultMethod={editor.form.method ?? 'GET'}
                     apiKey={activeWorkspace?.apiKey}

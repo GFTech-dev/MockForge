@@ -78,6 +78,7 @@ flowchart TD
 ```bash
 docker run -d \
   -p 3001:3001 \
+  -e ADMIN_EMAIL='usted@ejemplo.com' \
   -e ADMIN_PASSWORD='defina-una-contrasena-fuerte' \
   -v $(pwd)/data:/app/data \
   --name mockforge \
@@ -85,12 +86,13 @@ docker run -d \
 ```
 
 > 🔑 **Primer acceso:**
-> - **Correo:** `admin@mockforge.com` (o el valor de `ADMIN_EMAIL`)
+> - **Correo:** el definido en `ADMIN_EMAIL`. Ya no existe correo predeterminado: sin esa variable no se crea ningún administrador en el primer arranque (el log lo avisa) y el primer administrador solo entra por el SSO, con el rol de administrador del proyecto. Las instalaciones antiguas conservan el administrador que ya tenían.
 > - **Contraseña:** el valor de `ADMIN_PASSWORD` (mínimo 8 caracteres). Si no se define, MockForge genera una contraseña aleatoria y la muestra **una sola vez** en el log del contenedor (`docker logs mockforge`). No existe contraseña predeterminada.
 >
 > Otras variables: `JWT_SECRET` (secreto de sesión; si falta, se genera y guarda en `data/.jwt-secret`), `ALLOWED_ORIGIN` (orígenes permitidos para `/_admin`), `COOKIE_SECURE=true` (detrás de HTTPS), `TRUST_PROXY` (redes cuyo `X-Forwarded-For` se acepta: vacío o `true` = loopback y `10.42.0.0/16`, la red de pods del k3s; `false` = ninguna; o una lista de IPs/CIDRs).
 > `LANDING_PAGE=true` muestra una página de presentación de MockForge (en portugués de Brasil) en la raíz para quien no ha iniciado sesión, con el comando Docker y el botón **Entrar**, que lleva al login. Desactivada por defecto: sin ella, la raíz abre el login como siempre. Quien ya tiene sesión va directo al panel en ambos casos. Se lee al arrancar el servidor, sin reconstruir la imagen. Con `PUBLIC_URL`, la página también tiene `og:url` y `og:image` para vistas previas de enlaces.
-> Inicio de sesión por el SSO de la empresa (opcional, OIDC/Zitadel): `PUBLIC_URL`, `SSO_ISSUER`, `SSO_CLIENT_ID` y `SSO_CLIENT_SECRET` (redirección `{PUBLIC_URL}/_admin/auth/sso/callback`); solo entra quien ya tiene usuario con el mismo correo verificado. `SSO_PROJECT_ID` + `SSO_REQUIRED_ROLE` exigen un rol y `SSO_ONLY=true` desactiva la contraseña.
+> Inicio de sesión por el SSO de la empresa (opcional, OIDC/Zitadel): `PUBLIC_URL`, `SSO_ISSUER`, `SSO_CLIENT_ID` y `SSO_CLIENT_SECRET` (redirección `{PUBLIC_URL}/_admin/auth/sso/callback`); el correo del SSO debe estar verificado; la cuenta se asocia primero por el identificador del SSO (`sub`) y, la primera vez, por el correo, solo si el correo del usuario local está confirmado. `SSO_PROJECT_ID` + `SSO_REQUIRED_ROLE` exigen un rol (leído solo de la claim de ese proyecto) y `SSO_ONLY=true` desactiva la contraseña. `SSO_ADMIN_ROLE` (por defecto `admin`) es el rol del proyecto que da el perfil de administrador; quien lo pierde deja de serlo en el siguiente inicio de sesión.
+> Registro público (desactivado por defecto): `SIGNUP_ENABLED=true`. Quien entra por el SSO sin usuario recibe una cuenta común con un workspace propio; con SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`; puerto 587 con STARTTLS) y `PUBLIC_URL` hay también registro por correo y contraseña con confirmación del correo, y recuperación de contraseña. Esas cuentas tienen cuotas (`QUOTA_*`, vea el README en portugués o inglés) y sus mocks responden en `/w/<id del workspace>/...`. El administrador puede desactivar una cuenta.
 >
 > El contenedor se ejecuta con el usuario sin privilegios `node` (uid 1000). Si `./data` pertenece a otro usuario: `sudo chown -R 1000:1000 ./data`.
 
@@ -104,6 +106,7 @@ services:
     ports:
       - "3001:3001"
     environment:
+      - ADMIN_EMAIL=usted@ejemplo.com
       - ADMIN_PASSWORD=defina-una-contrasena-fuerte
     volumes:
       - ./data:/app/data
@@ -156,13 +159,15 @@ https://mockforge-staging.apps.gftech.dev.br). Corre en el clúster de Pilar y l
   Comprobación de salud en `/_admin/health`.
 - **Base de datos:** el servicio tiene un componente `postgres` (`catalog.yaml`). MockForge usa Postgres cuando
   `DATABASE_URL` está definida, así que no hace falta volumen.
-- **Variables:** `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true` y `TRUST_PROXY` (vacío o `true` cubre
+- **Variables:** `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true` y `TRUST_PROXY` (vacío o `true` cubre
   loopback y `10.42.0.0/16`, desde donde conecta el Traefik del clúster). `ALLOWED_ORIGIN` queda vacío: panel y API
   comparten dominio.
 - **Página de presentación:** `LANDING_PAGE=true` (y `PUBLIC_URL=https://mockforge.apps.gftech.dev.br` para las
   vistas previas de enlaces). Se lee cuando arranca el servidor; no hace falta otro build.
-- **Acceso:** `admin@mockforge.com` con la contraseña de `ADMIN_PASSWORD`. La contraseña solo vale en el primer
-  arranque; después, cámbiela en **Ajustes & Conta**.
+- **Acceso:** el administrador de `ADMIN_EMAIL` con la contraseña de `ADMIN_PASSWORD` (ambas solo valen en el
+  primer arranque; después, cambie la contraseña en **Ajustes & Conta**), o por el SSO con el rol de administrador
+  del proyecto. Una base creada antes de esta versión conserva el administrador `admin@mockforge.com`: sigue
+  entrando con su contraseña, pero ese correo no se trata como confirmado.
 
 ---
 

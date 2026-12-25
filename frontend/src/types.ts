@@ -65,6 +65,17 @@ export interface User {
   email: string;
   role: 'admin' | 'user';
   createdAt?: string;
+  /** 1 quando o e-mail foi confirmado (pelo link, pelo SSO ou por quem opera a instância). */
+  emailVerified?: number;
+  /** Data em que o administrador desativou a conta; vazio quando ela está ativa. */
+  disabledAt?: string | null;
+  /** 1 quando a conta está vinculada a um usuário do SSO. */
+  ssoLinked?: number;
+  /** 0 para a conta que só entra pelo SSO (ainda sem senha). */
+  hasPassword?: number;
+  /** Só na lista do administrador: quanto a conta ocupa. */
+  workspaceCount?: number;
+  endpointCount?: number;
 }
 
 export interface Workspace {
@@ -73,6 +84,8 @@ export interface Workspace {
   description?: string;
   apiKey?: string | null;
   memberRole?: 'owner' | 'member';
+  /** Prefixo do endereço dos mocks deste workspace: '' (raiz do host) ou '/w/<id>'. */
+  mockBasePath?: string;
 }
 
 export type EditorTab = 'config' | 'schema' | 'overrides' | 'playground' | 'logs' | 'versions';
