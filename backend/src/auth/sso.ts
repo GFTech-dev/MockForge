@@ -1,16 +1,28 @@
-import { FastifyInstance, FastifyRequest } from 'fastify';
+import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify, type JsonWebKeyInput } from 'crypto';
-import { getDb } from '../db/database';
+import { getDb, type Db } from '../db/database';
 import { issueSession, SESSION_MAX_AGE_SECONDS } from './session';
 import { clearAccountFailures, clearFailures } from './loginThrottle';
+import { createAccount } from './accounts';
 import { perClientMax } from '../rateLimit';
+import { publicBaseUrl } from '../publicUrl';
+import { publicMode } from '../quotas';
 
 /**
  * Entrar no painel pelo SSO da casa (Zitadel, OIDC com código e PKCE), ao lado do e-mail e senha.
  * Liga com SSO_ISSUER, SSO_CLIENT_ID (+ SSO_CLIENT_SECRET) e PUBLIC_URL (endereço público do painel: o retorno
- * nunca sai dos cabeçalhos). Só entra quem já tem usuário com o mesmo e-mail (verificado no SSO): o administrador
- * cria o usuário como hoje. SSO_PROJECT_ID põe os papéis no token, SSO_REQUIRED_ROLE exige um papel e SSO_ONLY=true
- * fecha o login por senha. Retorno: {PUBLIC_URL}/_admin/auth/sso/callback.
+ * nunca sai dos cabeçalhos). Retorno: {PUBLIC_URL}/_admin/auth/sso/callback.
+ *
+ * Quem entra:
+ * - a conta já vinculada àquele usuário do SSO (users.ssoSub = `sub`), sempre a primeira a ser procurada;
+ * - a conta local com o mesmo e-mail, se o SSO confirma o e-mail e o da conta local também está confirmado: ela
+ *   fica vinculada nesse momento. Conta local com e-mail não confirmado nunca é assumida pela entrada do SSO;
+ * - quem não tem conta, numa instância aberta (SIGNUP_ENABLED=true): ganha uma conta comum com o próprio workspace.
+ *   Com o cadastro desligado só entra quem já tem conta, ou quem tem o papel de administrador do projeto.
+ *
+ * Papéis: lidos só das claims do projeto de SSO_PROJECT_ID. O papel SSO_ADMIN_ROLE (padrão "admin") dá o perfil de
+ * administrador e a falta dele tira, a cada entrada pelo SSO. Sem SSO_PROJECT_ID nenhum papel é lido e o SSO não
+ * muda o perfil de ninguém. SSO_REQUIRED_ROLE exige um papel para entrar e SSO_ONLY=true fecha o login por senha.
  */
 export interface SsoConfig {
   issuer: string;
@@ -18,6 +30,7 @@ export interface SsoConfig {
   clientSecret: string | null;
   projectId: string | null;
   requiredRole: string | null;
+  adminRole: string;
   only: boolean;
   publicUrl: string;
 }
@@ -27,14 +40,15 @@ const opt = (v: string | undefined) => (v && v.trim() ? v.trim() : null);
 export function ssoConfig(): SsoConfig | null {
   const issuer = opt(process.env.SSO_ISSUER)?.replace(/\/$/, '');
   const clientId = opt(process.env.SSO_CLIENT_ID);
-  const publicUrl = opt(process.env.PUBLIC_URL)?.replace(/\/$/, '');
-  if (!issuer || !clientId || !publicUrl || !/^https?:\/\/[^/\s]+$/.test(publicUrl)) return null;
+  const publicUrl = publicBaseUrl();
+  if (!issuer || !clientId || !publicUrl) return null;
   return {
     issuer,
     clientId,
     clientSecret: opt(process.env.SSO_CLIENT_SECRET),
     projectId: opt(process.env.SSO_PROJECT_ID),
     requiredRole: opt(process.env.SSO_REQUIRED_ROLE),
+    adminRole: opt(process.env.SSO_ADMIN_ROLE) ?? 'admin',
     only: process.env.SSO_ONLY === 'true',
     publicUrl,
   };
@@ -96,6 +110,8 @@ interface SsoState {
   verifier: string;
   nonce: string;
   exp: number;
+  /** Fluxo de vínculo: a conta (e a versão das sessões dela) que estava logada quando o fluxo começou. */
+  link?: { id: string; tv: number };
 }
 
 /** Cookie de estado: JSON + HMAC com uma chave derivada do segredo das sessões (não é um token de sessão). */
@@ -121,17 +137,30 @@ function openState(raw: string | undefined, secret: string): SsoState | null {
   }
 }
 
-/** Papéis do projeto: a claim do Zitadel é um objeto cujas chaves são os papéis; aceita também role/roles. */
-export function rolesOf(claims: Record<string, unknown>): Set<string> {
+/**
+ * Papéis do usuário no projeto configurado: só a claim `urn:zitadel:iam:org:project:<id do projeto>:roles` (um
+ * objeto cujas chaves são os papéis). Claims de outros projetos, a genérica sem id e `role`/`roles` não contam: um
+ * papel "admin" dado em outro projeto do mesmo SSO não vale aqui. Sem id de projeto, nenhum papel.
+ */
+export function rolesOf(claims: Record<string, unknown>, projectId: string | null): Set<string> {
   const roles = new Set<string>();
-  for (const [k, v] of Object.entries(claims)) {
-    const zitadel = k.startsWith('urn:zitadel:iam:org:project:') && k.endsWith(':roles');
-    if (!zitadel && k !== 'role' && k !== 'roles') continue;
-    if (typeof v === 'string') roles.add(v);
-    else if (Array.isArray(v)) v.forEach((x) => typeof x === 'string' && roles.add(x));
-    else if (v && typeof v === 'object') Object.keys(v).forEach((r) => roles.add(r));
-  }
+  if (!projectId) return roles;
+  const v = claims[`urn:zitadel:iam:org:project:${projectId}:roles`];
+  if (typeof v === 'string') roles.add(v);
+  else if (Array.isArray(v)) v.forEach((x) => typeof x === 'string' && roles.add(x));
+  else if (v && typeof v === 'object') Object.keys(v).forEach((r) => roles.add(r));
   return roles;
+}
+
+/**
+ * Com o projeto configurado, o perfil acompanha o papel do SSO nos dois sentidos, a cada entrada: ganha
+ * "admin" quem tem o papel de administrador e perde quem deixou de ter.
+ */
+async function syncRole(db: Db, cfg: SsoConfig, user: { id: string; role: string }, roles: Set<string>): Promise<string> {
+  if (!cfg.projectId) return user.role;
+  const role = roles.has(cfg.adminRole) ? 'admin' : 'user';
+  if (role !== user.role) await db.run('UPDATE users SET role = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [role, user.id]);
+  return role;
 }
 
 export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: boolean; jwtSecret: string }) {
@@ -142,7 +171,8 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     return { enabled: !!cfg, only: cfg?.only === true };
   });
 
-  fastify.get('/_admin/auth/sso/start', { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } }, async (request, reply) => {
+  /** Manda o navegador ao SSO; com `link`, a volta vincula a conta logada em vez de abrir uma sessão. */
+  const goToSso = async (request: FastifyRequest, reply: FastifyReply, link?: SsoState['link']) => {
     const cfg = ssoConfig();
     if (!cfg) return reply.status(404).send({ error: 'SSO desligado.' });
     let doc: Discovery;
@@ -150,9 +180,9 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
       doc = (await discovery(cfg)).doc;
     } catch (err) {
       request.log.warn({ err }, 'sso: discovery falhou');
-      return reply.redirect(`${cfg.publicUrl}/?sso_erro=sso`);
+      return reply.redirect(`${cfg.publicUrl}/?${link ? 'sso_vinculo' : 'sso_erro'}=sso`);
     }
-    const s: SsoState = { state: b64(randomBytes(24)), verifier: b64(randomBytes(32)), nonce: b64(randomBytes(24)), exp: Date.now() + 600_000 };
+    const s: SsoState = { state: b64(randomBytes(24)), verifier: b64(randomBytes(32)), nonce: b64(randomBytes(24)), exp: Date.now() + 600_000, link };
     const scopes = ['openid', 'profile', 'email'];
     if (cfg.projectId) scopes.push(`urn:zitadel:iam:org:project:id:${cfg.projectId}:aud`);
     const url = new URL(doc.authorization_endpoint);
@@ -169,21 +199,32 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     // Lax: o retorno do SSO é uma navegação GET vinda de outro site.
     reply.setCookie(STATE_COOKIE, sealState(s, opts.jwtSecret), { path: STATE_PATH, httpOnly: true, sameSite: 'lax', secure: secure(request), maxAge: 600 });
     return reply.redirect(url.toString());
-  });
+  };
+
+  const limited = { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } };
+
+  fastify.get('/_admin/auth/sso/start', limited, (request, reply) => goToSso(request, reply));
+
+  // Vínculo explícito: só quem está logado começa (o cookie da sessão é SameSite=Strict, então outro site não
+  // consegue abrir este endereço em nome da pessoa). A volta do SSO grava o `sub` nesta conta.
+  fastify.get('/_admin/auth/sso/link/start', { ...limited, preHandler: [fastify.authenticate] }, (request, reply) =>
+    goToSso(request, reply, { id: request.user.id, tv: Number(request.user.tv ?? 0) })
+  );
 
   fastify.get('/_admin/auth/sso/callback', { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } }, async (request, reply) => {
     const cfg = ssoConfig();
     if (!cfg) return reply.status(404).send({ error: 'SSO desligado.' });
-    const back = (erro: string) => {
-      reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });
-      return reply.redirect(`${cfg.publicUrl}/?sso_erro=${erro}`);
-    };
-
     const q = request.query as { code?: string; state?: string };
     const s = openState(request.cookies[STATE_COOKIE], opts.jwtSecret);
+    // No fluxo de vínculo a pessoa já está logada: o motivo volta em ?sso_vinculo=, para o painel avisar.
+    const back = (erro: string) => {
+      reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });
+      return reply.redirect(`${cfg.publicUrl}/?${s?.link ? 'sso_vinculo' : 'sso_erro'}=${erro}`);
+    };
     if (!s || !q.code || q.state !== s.state) return back('sso');
 
     let claims: Record<string, unknown>;
+    let roles: Set<string>;
     try {
       const { doc } = await discovery(cfg);
       const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' };
@@ -205,19 +246,65 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
         info = await getJson(doc.userinfo_endpoint, { headers: { authorization: `Bearer ${tokens.access_token}` } });
         if (info.sub && info.sub !== id.sub) throw new Error('sso: userinfo de outra pessoa');
       }
-      claims = { ...id, ...info, roles_all: [...rolesOf(id), ...rolesOf(info)] };
+      // O `sub` e os papéis vêm do ID token (assinado) e do userinfo do mesmo usuário; só do projeto configurado.
+      claims = { ...id, ...info, sub: id.sub };
+      roles = new Set([...rolesOf(id, cfg.projectId), ...rolesOf(info, cfg.projectId)]);
     } catch (err) {
       request.log.warn({ err }, 'sso: retorno falhou');
       return back('sso');
     }
 
-    if (cfg.requiredRole && !(claims.roles_all as string[]).includes(cfg.requiredRole)) return back('sem-permissao');
+    const sub = typeof claims.sub === 'string' ? claims.sub : '';
+    if (!sub) return back('sso');
+    if (cfg.requiredRole && !roles.has(cfg.requiredRole)) return back('sem-permissao');
     const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
     if (!email || !(claims.email_verified === true || claims.email_verified === 'true')) return back('email');
 
     const db = await getDb();
-    const user = await db.get('SELECT * FROM users WHERE lower(email) = ?', [email]);
-    if (!user) return back('sem-conta');
+
+    if (s.link) {
+      // Vínculo: a conta é a que estava logada no começo do fluxo, com as sessões ainda valendo (sem logout nem
+      // troca de senha no meio do caminho). O e-mail do SSO não precisa ser o mesmo da conta.
+      const target = await db.get('SELECT * FROM users WHERE id = ?', [s.link.id]);
+      if (!target || target.disabledAt || Number(target.tokenVersion ?? 0) !== s.link.tv) return back('sessao');
+      const owner = await db.get<{ id: string }>('SELECT id FROM users WHERE ssoSub = ?', [sub]);
+      if (owner && owner.id !== target.id) return back('ja-vinculado');
+      if (target.ssoSub && target.ssoSub !== sub) return back('outra-conta');
+      await db.run('UPDATE users SET ssoSub = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ?', [sub, target.id]);
+      await syncRole(db, cfg, target, roles);
+      return back('ok');
+    }
+
+    // 1. Pelo `sub` gravado. 2. Pelo e-mail, só com os dois lados confirmados. 3. Conta nova, se a instância deixa.
+    let user = await db.get('SELECT * FROM users WHERE ssoSub = ?', [sub]);
+    if (!user) {
+      const byEmail = await db.get('SELECT * FROM users WHERE lower(email) = ?', [email]);
+      if (byEmail) {
+        // Já é de outro usuário do SSO (que trocou de e-mail lá, por exemplo): não troca de dono pelo e-mail.
+        if (byEmail.ssoSub) return back('outra-conta');
+        // E-mail local não confirmado: a senha pode ter sido posta por outra pessoa. A entrada pelo SSO não assume
+        // essa conta (nem herda a senha e os dados dela).
+        if (!byEmail.emailVerified) return back('conta-nao-confirmada');
+        if (byEmail.disabledAt) return back('conta-desativada');
+        const linked = await db.run('UPDATE users SET ssoSub = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND ssoSub IS NULL', [sub, byEmail.id]);
+        if (linked.changes !== 1) return back('sso');
+        user = byEmail;
+      } else {
+        const isAdmin = Boolean(cfg.projectId) && roles.has(cfg.adminRole);
+        if (!publicMode() && !isAdmin) return back('sem-conta');
+        const name = [claims.name, claims.preferred_username].find((n): n is string => typeof n === 'string' && n.trim().length > 0)?.trim().slice(0, 255) ?? email;
+        try {
+          // Sem senha: entra só pelo SSO, até criar uma pela redefinição por e-mail.
+          user = await createAccount(db, { name, email, passwordHash: '', role: isAdmin ? 'admin' : 'user', emailVerified: true, ssoSub: sub });
+        } catch (err) {
+          request.log.warn({ err }, 'sso: não foi possível criar a conta');
+          return back('sso');
+        }
+      }
+    }
+    if (user.disabledAt) return back('conta-desativada');
+
+    user.role = await syncRole(db, cfg, user, roles);
     await clearAccountFailures(db, user.id); // o SSO desbloqueia o login por senha da conta
     clearFailures(user.email);
 

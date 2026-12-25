@@ -83,6 +83,7 @@ graph LR
 ```bash
 docker run -d \
   -p 3001:3001 \
+  -e ADMIN_EMAIL='voce@exemplo.com' \
   -e ADMIN_PASSWORD='defina-uma-senha-forte' \
   -v $(pwd)/data:/app/data \
   --name mockforge \
@@ -99,6 +100,7 @@ services:
     ports:
       - "3001:3001"
     environment:
+      - ADMIN_EMAIL=voce@exemplo.com
       - ADMIN_PASSWORD=defina-uma-senha-forte
     volumes:
       - ./data:/app/data
@@ -108,7 +110,7 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 
 #### 🔐 Primeiro acesso
 
-- Usuário: **`admin@mockforge.com`** (ou o valor de `ADMIN_EMAIL`).
+- Usuário: o e-mail definido em **`ADMIN_EMAIL`**. Não existe mais e-mail padrão: sem essa variável, nenhum administrador é criado no primeiro boot (o log avisa) e o primeiro administrador só entra pelo SSO, com o papel de administrador do projeto. Instalações antigas mantêm o administrador que já tinham.
 - Senha: a definida em `ADMIN_PASSWORD` (mínimo 8 caracteres). Sem essa variável, o MockForge gera uma senha aleatória e a mostra **uma única vez** no log do container (`docker logs mockforge`). Troque-a em **Ajustes & Conta**.
 - Não existe senha padrão fixa.
 
@@ -117,14 +119,22 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 | Variável | Para que serve |
 |---|---|
 | `ADMIN_PASSWORD` | Senha do administrador criado no primeiro boot. |
-| `ADMIN_EMAIL` | E-mail do administrador criado no primeiro boot (padrão `admin@mockforge.com`). |
+| `ADMIN_EMAIL` | E-mail do administrador criado no primeiro boot. Obrigatória para criar esse administrador; não há valor padrão. |
 | `JWT_SECRET` | Segredo das sessões (use 32+ caracteres aleatórios). Sem ele, um segredo é gerado e salvo em `data/.jwt-secret`. |
 | `ALLOWED_ORIGIN` | Origens (separadas por vírgula) que podem chamar o painel `/_admin` de outro domínio. Sem ela, só o próprio painel acessa. As rotas de mock continuam abertas a qualquer origem. |
 | `COOKIE_SECURE` | `true` para marcar o cookie de sessão como `Secure` (use com HTTPS). |
 | `TRUST_PROXY` | De quais redes aceitar o `X-Forwarded-For` (IP real do cliente). Vazio ou `true`: loopback e a rede de pods do k3s (`10.42.0.0/16`, de onde vem o Traefik do cluster); `false`: nenhuma; ou uma lista de IPs/CIDRs separados por vírgula. Nunca confia em qualquer origem. |
 | `PUBLIC_URL` | Endereço público do painel (ex.: `https://mock.exemplo.com`); obrigatório para o login pelo SSO. |
-| `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | SSO da casa (OIDC, ex.: Zitadel), opcional: põe "Entrar com GFTech SSO". Retorno `{PUBLIC_URL}/_admin/auth/sso/callback`. Só entra quem já tem usuário com o mesmo e-mail (verificado). |
-| `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Id do projeto (papéis no token), o papel exigido para entrar e `true` para desligar o login por senha. |
+| `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | SSO da casa (OIDC, ex.: Zitadel), opcional: põe "Entrar com GFTech SSO". Retorno `{PUBLIC_URL}/_admin/auth/sso/callback`. O e-mail do SSO precisa estar verificado. A conta casa primeiro pelo identificador do SSO (`sub`) e, na primeira vez, pelo e-mail, só se o e-mail do usuário local estiver confirmado. Com o cadastro desligado, só entra quem já tem usuário (ou quem tem o papel de administrador do projeto). |
+| `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Id do projeto no SSO, o papel exigido para entrar e `true` para desligar o login por senha. Os papéis são lidos só da claim desse projeto (`urn:zitadel:iam:org:project:<id>:roles`); papéis de outros projetos não contam. |
+| `SSO_ADMIN_ROLE` | Papel do projeto (`SSO_PROJECT_ID`) que faz de alguém administrador do MockForge (padrão `admin`). Vale a cada entrada pelo SSO: quem perde o papel deixa de ser administrador na entrada seguinte. Sem `SSO_PROJECT_ID`, o SSO não mexe em perfis. |
+| `SIGNUP_ENABLED` | `true` abre o cadastro público (padrão: desligado). Quem entra pelo SSO sem ter usuário ganha uma conta comum com um workspace só dela; com SMTP e `PUBLIC_URL` configurados, também há cadastro por e-mail e senha com confirmação do e-mail. As contas criadas assim têm cotas e os mocks delas respondem em `/w/<id do workspace>/...`. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Servidor de envio de e-mail (confirmação de cadastro e redefinição de senha). Porta padrão `587` com STARTTLS; `SMTP_FROM` é o remetente (padrão: `SMTP_USER`). Sem SMTP, o cadastro por senha e o "Esqueci minha senha" ficam desligados. `SMTP_PASSWORD` é segredo. |
+| `SMTP_TLS` | `starttls` (padrão), `ssl` (padrão na porta 465) ou `none` (só para servidor de teste local). |
+| `EMAIL_MAX_PER_HOUR` | Teto de e-mails enviados por hora pela instância (padrão `60`). Além dele, cada destinatário recebe no máximo 1 e-mail por minuto. |
+| `QUOTA_WORKSPACES_PER_USER`, `QUOTA_ENDPOINTS_PER_WORKSPACE`, `QUOTA_SCHEMA_CHARS` | Cotas das contas de cadastro público: workspaces por conta (padrão `3`), mocks por workspace (`30`) e tamanho do modelo de um mock em caracteres (`50000`). |
+| `QUOTA_RECORDS_PER_WORKSPACE`, `QUOTA_RECORD_CHARS`, `QUOTA_LOGS_PER_ENDPOINT` | Registros guardados pelos mocks stateful por workspace (`1000`), tamanho de um registro (`16000`) e logs mantidos por mock (`1000`). |
+| `QUOTA_DELAY_MS`, `QUOTA_MOCK_REQUESTS_PER_MINUTE` | Atraso máximo de resposta (`10000` ms) e chamadas de mock por minuto por workspace (`300`, contadas por réplica). |
 | `DATABASE_URL` | Postgres (`postgres://usuario:senha@host:5432/banco`). Definida, o MockForge usa o Postgres; sem ela, o SQLite de `DB_PATH`. Para levar os dados de um para o outro: `npm run importar-sqlite -- caminho/mockforge.db`. |
 | `PORT` / `DB_PATH` | Porta (padrão `3001`) e caminho do banco SQLite (padrão `/app/data/mockforge.db`). |
 | `LANDING_PAGE` | `true` mostra uma página de apresentação do MockForge na raiz para quem não está logado, com o comando Docker e o botão **Entrar** (que leva ao login). Desligada por padrão: sem ela, a raiz abre direto no login, como sempre. Quem já tem sessão vai direto ao painel nos dois casos. Lida quando o servidor sobe, sem rebuild da imagem. Com `PUBLIC_URL` definida, a página também ganha `og:url` e `og:image` para pré-visualização de links. |
@@ -175,23 +185,36 @@ Requer Node.js 22.13 ou superior (o banco usa o SQLite embutido no Node, sem dep
 
 ---
 
-### 4. Railway
+### 4. Instância publicada (Pilar)
 
-Instância em produção: **https://mockforge-production-9f1db2c2.up.railway.app** (projeto `mockforge` no Railway,
-deploy automático da branch `main`).
+Instância em produção: **https://mockforge.apps.gftech.dev.br** (homologação:
+https://mockforge-staging.apps.gftech.dev.br). Roda no cluster do Pilar e é publicada pelo pipeline do Pilar:
+`develop` → `release` → `main`, com o Pilar promovendo a mesma imagem de um ambiente para o seguinte.
 
-- **Build:** o `Dockerfile` da raiz. Healthcheck `/_admin/health`, reinício em falha (5 tentativas).
-- **Volume** em `/data`, com `DB_PATH=/data/mockforge.db`. Como o volume chega com dono root e a imagem roda como
-  `node`, use `RAILWAY_RUN_UID=0`.
-- **Variáveis:** `PORT=3001` (o Railway injeta `PORT`; fixe para bater com a porta do domínio), `ADMIN_PASSWORD`,
-  `JWT_SECRET`, `COOKIE_SECURE=true`, `TRUST_PROXY=<rede de onde o proxy do Railway conecta>` (`true` agora vale só loopback e `10.42.0.0/16`). `ALLOWED_ORIGIN` fica vazio: painel e API estão no mesmo domínio.
-- **Página de apresentação:** `LANDING_PAGE=true` (e `PUBLIC_URL=https://mockforge-production-9f1db2c2.up.railway.app` para
-  a pré-visualização de links). O Railway reinicia o serviço ao salvar a variável; não precisa de novo build.
-- **Login:** `admin@mockforge.com`, com a senha de `ADMIN_PASSWORD`. Os valores de `ADMIN_PASSWORD` e `JWT_SECRET`
-  estão em `.env.railway` na raiz do clone local (fora do git). A senha só vale no primeiro boot: depois, troque em
-  **Ajustes & Conta**.
-- **Pela CLI:** `railway variable set ...`; no Git Bash do Windows, prefixe com `MSYS_NO_PATHCONV=1` qualquer comando
-  com caminho (`/data`), senão ele vira `C:/Program Files/Git/data`.
+- **Build:** `apps/web/Dockerfile`, montado pelo `build.yml`. O contêiner escuta na porta `8080`. Verificação de
+  saúde em `/_admin/health`.
+- **Banco:** o serviço tem um componente `postgres` (`catalog.yaml`). O MockForge usa o Postgres quando
+  `DATABASE_URL` está definida, então não precisa de volume.
+- **Variáveis:** `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET`, `COOKIE_SECURE=true` e `TRUST_PROXY` (vazio ou `true` cobre
+  loopback e `10.42.0.0/16`, de onde o Traefik do cluster conecta). `ALLOWED_ORIGIN` fica vazio: painel e API estão
+  no mesmo domínio.
+- **Página de apresentação:** `LANDING_PAGE=true` (e `PUBLIC_URL=https://mockforge.apps.gftech.dev.br` para a
+  pré-visualização de links). É lida quando o servidor sobe; não precisa de novo build.
+- **Login:** o administrador de `ADMIN_EMAIL`, com a senha de `ADMIN_PASSWORD` (as duas só valem no primeiro
+  boot: depois, troque a senha em **Ajustes & Conta**), ou pelo SSO com o papel de administrador do projeto. Um
+  banco criado antes desta versão mantém o administrador `admin@mockforge.com`: ele continua entrando com a senha,
+  mas esse e-mail não é tratado como confirmado (não casa com o SSO nem recebe link de redefinição).
+
+#### Cadastro público e isolamento
+
+- Desligado por padrão. `SIGNUP_ENABLED=true` liga; sem SMTP, só o caminho pelo SSO.
+- O pedido de cadastro recebe só o e-mail. A conta nasce quando a pessoa abre o link (24 h, uso único) e escolhe
+  nome e senha. O link de redefinição de senha vale 1 h.
+- Cada conta nasce com um workspace só dela. Os mocks das contas de cadastro público respondem em
+  `/w/<id do workspace>/<caminho>`; a raiz do host fica com os workspaces de quem opera a instância.
+- Em **Ajustes & Conta**, a pessoa vincula a conta ao SSO (indo ao SSO e voltando) e desvincula confirmando a senha.
+- O administrador vê as contas, quanto cada uma ocupa, e pode desativar uma conta: ela deixa de entrar e os mocks
+  dela saem do ar, sem apagar nada.
 
 ---
 

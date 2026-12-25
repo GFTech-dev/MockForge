@@ -10,6 +10,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { closeDb, getDb, usesPostgres } from '../db/database';
+import { markExistingRows } from '../db/contas';
 
 // Ordem das chaves estrangeiras: quem é referenciado entra primeiro.
 const TABLES = ['users', 'workspaces', 'workspace_members', 'endpoints', 'endpoint_versions', 'records', 'request_logs'];
@@ -70,6 +71,17 @@ async function main() {
       }
       report.push(`${table} ${copied}` + (orphans ? ` (${orphans} órfãs puladas)` : ''));
     }
+
+    // Arquivo de uma versão anterior ao cadastro público: as linhas chegam sem as colunas novas e recebem o mesmo
+    // tratamento da migração (e-mails confirmados por quem operava a instância, workspaces respondendo na raiz).
+    const sourceHas = (table: string, column: string) =>
+      (source.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).some((c) => c.name === column);
+    await markExistingRows(tx, {
+      users: !sourceHas('users', 'emailVerified'),
+      workspaces: !sourceHas('workspaces', 'rootPaths')
+    });
+    // Links de confirmação e de redefinição do destino apontavam para os usuários que acabaram de ser trocados.
+    await tx.run('DELETE FROM auth_tokens');
   });
 
   source.close();

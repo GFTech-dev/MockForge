@@ -1,57 +1,22 @@
-process.env.PUBLIC_URL = 'https://mock.exemplo';
-process.env.SSO_ISSUER = 'https://sso.exemplo';
-process.env.SSO_CLIENT_ID = 'cliente';
-process.env.SSO_CLIENT_SECRET = 'segredo';
-process.env.SSO_PROJECT_ID = '123';
-
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'crypto';
-import { ADMIN, login, startApp } from './helpers';
+import bcrypt from 'bcryptjs';
+import { randomUUID } from 'crypto';
+import { entrarPeloSso, motivoDe, papeis, sessaoDe } from './oidc';
+import { ADMIN, eu, login, startApp } from './helpers';
+import { getDb } from '../src/db/database';
+import { rolesOf } from '../src/auth/sso';
 
-// Provedor OIDC falso (sem rede): discovery, chaves, token e userinfo.
-const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const outra = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', use: 'sig' };
-let idClaims: Record<string, unknown> = {};
-let chave = privateKey;
-let userinfo: Record<string, unknown> = {};
-
-const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
-const jwt = (claims: Record<string, unknown>) => {
-  const body = `${b64({ alg: 'RS256', kid: 'k1' })}.${b64(claims)}`;
-  return `${body}.${sign('RSA-SHA256', Buffer.from(body), chave).toString('base64url')}`;
-};
-
-const realFetch = globalThis.fetch;
-globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-  const url = String(input instanceof Request ? input.url : input);
-  const ok = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'content-type': 'application/json' } });
-  if (url.endsWith('/.well-known/openid-configuration'))
-    return ok({ issuer: 'https://sso.exemplo', authorization_endpoint: 'https://sso.exemplo/oauth/v2/authorize', token_endpoint: 'https://sso.exemplo/oauth/v2/token', userinfo_endpoint: 'https://sso.exemplo/oidc/v1/userinfo', jwks_uri: 'https://sso.exemplo/oauth/v2/keys' });
-  if (url.endsWith('/oauth/v2/keys')) return ok({ keys: [jwk] });
-  if (url.endsWith('/oauth/v2/token')) {
-    assert.match(new Headers(init?.headers).get('authorization') ?? '', /^Basic /);
-    return ok({ id_token: jwt(idClaims), access_token: 'at' });
-  }
-  if (url.endsWith('/oidc/v1/userinfo')) return ok(userinfo);
-  return realFetch(input, init);
-}) as typeof fetch;
-
+// Instância fechada (SIGNUP_ENABLED ausente): só entra quem já tem conta. O cadastro aberto está em cadastro.test.ts.
 const appPromise = startApp();
 after(async () => (await appPromise).close());
 
-/** Vai ao SSO e volta com o código; devolve a resposta do retorno. */
-async function entrarPeloSso(claims: Record<string, unknown>, info: Record<string, unknown>, mexerNoState = false) {
+async function criarUsuario(email: string, password = 'senha-comum-1') {
   const app = await appPromise;
-  const start = await app.inject({ method: 'GET', url: '/_admin/auth/sso/start' });
-  assert.equal(start.statusCode, 302);
-  const to = new URL(start.headers.location as string);
-  const cookie = start.cookies.find((c) => c.name === 'mf_sso')!;
-  idClaims = { iss: 'https://sso.exemplo', aud: ['cliente', '123'], sub: 'u1', nonce: to.searchParams.get('nonce'), exp: Math.floor(Date.now() / 1000) + 300, ...claims };
-  userinfo = { sub: 'u1', ...info };
-  const state = mexerNoState ? 'outro' : to.searchParams.get('state');
-  return app.inject({ method: 'GET', url: `/_admin/auth/sso/callback?code=abc&state=${state}`, headers: { cookie: `mf_sso=${cookie.value}` } });
+  const admin = await login(app, ADMIN.email, ADMIN.password);
+  const res = await app.inject({ method: 'POST', url: '/_admin/users', headers: { cookie: admin }, payload: { name: 'Pessoa', email, password } });
+  assert.equal(res.statusCode, 201, res.body);
+  return res.json().id as string;
 }
 
 test('SSO: URL do provedor com PKCE e retorno no endereço público', async () => {
@@ -65,43 +30,144 @@ test('SSO: URL do provedor com PKCE e retorno no endereço público', async () =
   assert.match(to.searchParams.get('scope')!, /urn:zitadel:iam:org:project:id:123:aud/);
 });
 
-test('SSO: entra quem tem usuário com o mesmo e-mail verificado', async () => {
+test('SSO: entra quem tem conta com o mesmo e-mail confirmado, e a conta fica vinculada pelo sub', async () => {
   const app = await appPromise;
-  const res = await entrarPeloSso({}, { email: ADMIN.email.toUpperCase(), email_verified: true });
+  const id = await criarUsuario('maria@exemplo.com');
+  const res = await entrarPeloSso(app, { sub: 'sub-maria', email: 'MARIA@exemplo.com' });
   assert.equal(res.statusCode, 302);
   assert.equal(res.headers.location, 'https://mock.exemplo/');
-  const sessao = res.cookies.find((c) => c.name === 'mf_session')!;
-  const me = await app.inject({ method: 'GET', url: '/_admin/auth/me', headers: { cookie: `mf_session=${sessao.value}` } });
-  assert.equal(me.statusCode, 200);
-  assert.equal(me.json().user.email, ADMIN.email);
+  assert.equal((await eu(app, sessaoDe(res)!)).user.id, id);
+  assert.equal((await eu(app, sessaoDe(res)!)).user.ssoLinked, 1);
+
+  // Da segunda vez casa pelo sub, mesmo que o e-mail tenha mudado no SSO; a conta local não muda de e-mail.
+  const depois = await entrarPeloSso(app, { sub: 'sub-maria', email: 'maria.nova@exemplo.com' });
+  const me = await eu(app, sessaoDe(depois)!);
+  assert.equal(me.user.id, id);
+  assert.equal(me.user.email, 'maria@exemplo.com');
+
+  // Outro usuário do SSO que passe a ter o e-mail da conta já vinculada não entra nela.
+  const intruso = await entrarPeloSso(app, { sub: 'sub-intruso', email: 'maria@exemplo.com' });
+  assert.equal(motivoDe(intruso), 'outra-conta');
+  assert.equal(sessaoDe(intruso), null);
 });
 
-test('SSO: recusa sem conta, e-mail não verificado, state trocado e assinatura de outra chave', async () => {
-  const semConta = await entrarPeloSso({}, { email: 'ninguem@exemplo.com', email_verified: true });
+test('SSO: recusa sem conta, e-mail não verificado no SSO, state trocado e assinatura de outra chave', async () => {
+  const app = await appPromise;
+  await criarUsuario('joao@exemplo.com');
+  const semConta = await entrarPeloSso(app, { sub: 'sub-ninguem', email: 'ninguem@exemplo.com' });
   assert.equal(semConta.headers.location, 'https://mock.exemplo/?sso_erro=sem-conta');
-  const naoVerificado = await entrarPeloSso({}, { email: ADMIN.email, email_verified: false });
-  assert.equal(naoVerificado.headers.location, 'https://mock.exemplo/?sso_erro=email');
-  const state = await entrarPeloSso({}, { email: ADMIN.email, email_verified: true }, true);
-  assert.equal(state.headers.location, 'https://mock.exemplo/?sso_erro=sso');
-  chave = outra.privateKey;
-  const assinatura = await entrarPeloSso({}, { email: ADMIN.email, email_verified: true });
-  chave = privateKey;
-  assert.equal(assinatura.headers.location, 'https://mock.exemplo/?sso_erro=sso');
-  assert.equal(assinatura.cookies.find((c) => c.name === 'mf_session'), undefined);
+  assert.equal(sessaoDe(semConta), null);
+  const db = await getDb();
+  assert.equal(await db.get('SELECT id FROM users WHERE email = ?', ['ninguem@exemplo.com']), undefined, 'cadastro desligado: nenhuma conta é criada');
+
+  const naoVerificado = await entrarPeloSso(app, { sub: 'sub-joao', email: 'joao@exemplo.com', verificado: false });
+  assert.equal(motivoDe(naoVerificado), 'email');
+  assert.equal(sessaoDe(naoVerificado), null);
+  const state = await entrarPeloSso(app, { sub: 'sub-joao', email: 'joao@exemplo.com' }, { mexerNoState: true });
+  assert.equal(motivoDe(state), 'sso');
+  const assinatura = await entrarPeloSso(app, { sub: 'sub-joao', email: 'joao@exemplo.com' }, { assinarComOutraChave: true });
+  assert.equal(motivoDe(assinatura), 'sso');
+  assert.equal(sessaoDe(assinatura), null);
+  const { ssoSub } = (await db.get<{ ssoSub: string | null }>('SELECT ssoSub FROM users WHERE email = ?', ['joao@exemplo.com']))!;
+  assert.equal(ssoSub, null, 'nenhuma das tentativas recusadas vinculou a conta');
 });
 
-test('SSO: papel exigido e SSO_ONLY fechando a senha', async () => {
-  process.env.SSO_REQUIRED_ROLE = 'admin';
-  const sem = await entrarPeloSso({}, { email: ADMIN.email, email_verified: true });
-  assert.equal(sem.headers.location, 'https://mock.exemplo/?sso_erro=sem-permissao');
-  const com = await entrarPeloSso({ 'urn:zitadel:iam:org:project:roles': { admin: { '1': 'gftech' } } }, { email: ADMIN.email, email_verified: true });
-  assert.equal(com.headers.location, 'https://mock.exemplo/');
-  delete process.env.SSO_REQUIRED_ROLE;
+test('SSO: tomada de conta: a conta local com e-mail NÃO confirmado não é assumida pela entrada do SSO', async () => {
+  const app = await appPromise;
+  const db = await getDb();
+  // Pré-cadastro de terceiro: alguém pôs uma senha numa conta com o e-mail da vítima, que nunca foi confirmado.
+  const id = randomUUID();
+  await db.run('INSERT INTO users (id, name, email, password, role, emailVerified) VALUES (?, ?, ?, ?, ?, 0)', [
+    id, 'Atacante', 'vitima@exemplo.com', await bcrypt.hash('senha-do-atacante', 10), 'user'
+  ]);
 
+  const res = await entrarPeloSso(app, { sub: 'sub-vitima', email: 'vitima@exemplo.com' });
+  assert.equal(motivoDe(res), 'conta-nao-confirmada');
+  assert.equal(sessaoDe(res), null, 'a vítima não cai dentro da conta que o atacante controla');
+  const conta = (await db.get<{ ssoSub: string | null }>('SELECT ssoSub FROM users WHERE id = ?', [id]))!;
+  assert.equal(conta.ssoSub, null, 'a conta não confirmada não ficou vinculada ao SSO da vítima');
+  // E a redefinição por e-mail também não vale para o e-mail não confirmado (veja cadastro.test.ts).
+});
+
+test('SSO: papéis só do projeto configurado (a claim genérica e a de outro projeto não contam)', async () => {
+  assert.deepEqual([...rolesOf(papeis(['admin', 'usuario']), '123')], ['admin', 'usuario']);
+  assert.deepEqual([...rolesOf(papeis(['admin'], '999'), '123')], []);
+  assert.deepEqual([...rolesOf({ 'urn:zitadel:iam:org:project:roles': { admin: {} }, role: 'admin', roles: ['admin'] }, '123')], []);
+  assert.deepEqual([...rolesOf(papeis(['admin']), null)], [], 'sem projeto configurado, nenhum papel');
+
+  const app = await appPromise;
+  await criarUsuario('papel@exemplo.com');
+  const pessoa = { sub: 'sub-papel', email: 'papel@exemplo.com' };
+  process.env.SSO_REQUIRED_ROLE = 'usuario';
+  try {
+    assert.equal(motivoDe(await entrarPeloSso(app, pessoa)), 'sem-permissao');
+    assert.equal(motivoDe(await entrarPeloSso(app, { ...pessoa, claims: papeis(['usuario'], '999') })), 'sem-permissao');
+    assert.equal(motivoDe(await entrarPeloSso(app, { ...pessoa, claims: { 'urn:zitadel:iam:org:project:roles': { usuario: {} } } })), 'sem-permissao');
+    assert.equal(motivoDe(await entrarPeloSso(app, { ...pessoa, claims: papeis(['usuario']) })), null);
+    // O papel também vale quando vem só no userinfo.
+    assert.equal(motivoDe(await entrarPeloSso(app, { ...pessoa, info: papeis(['usuario']) })), null);
+  } finally {
+    delete process.env.SSO_REQUIRED_ROLE;
+  }
+});
+
+test('SSO: administrador só pelo papel do projeto; perder o papel tira o perfil na entrada seguinte', async () => {
+  const app = await appPromise;
+  await criarUsuario('chefe@exemplo.com');
+  const pessoa = { sub: 'sub-chefe', email: 'chefe@exemplo.com' };
+
+  // Papel "admin" em outro projeto do mesmo SSO, ou na claim genérica: continua usuário comum.
+  const outroProjeto = await entrarPeloSso(app, { ...pessoa, claims: { ...papeis(['admin'], '999'), 'urn:zitadel:iam:org:project:roles': { admin: {} }, roles: ['admin'] } });
+  assert.equal((await eu(app, sessaoDe(outroProjeto)!)).user.role, 'user');
+  assert.equal((await app.inject({ method: 'GET', url: '/_admin/users', headers: { cookie: sessaoDe(outroProjeto)! } })).statusCode, 403);
+
+  const comPapel = await entrarPeloSso(app, { ...pessoa, claims: papeis(['admin']) });
+  assert.equal((await eu(app, sessaoDe(comPapel)!)).user.role, 'admin');
+  assert.equal((await app.inject({ method: 'GET', url: '/_admin/users', headers: { cookie: sessaoDe(comPapel)! } })).statusCode, 200);
+
+  const semPapel = await entrarPeloSso(app, pessoa);
+  assert.equal((await eu(app, sessaoDe(semPapel)!)).user.role, 'user');
+  // A sessão antiga, aberta quando ainda era administrador, também deixa de ser: o perfil vem do banco.
+  assert.equal((await app.inject({ method: 'GET', url: '/_admin/users', headers: { cookie: sessaoDe(comPapel)! } })).statusCode, 403);
+});
+
+test('SSO: com o cadastro desligado, quem tem o papel de administrador do projeto ganha conta; os demais não', async () => {
+  const app = await appPromise;
+  const res = await entrarPeloSso(app, { sub: 'sub-dona', email: 'dona@exemplo.com', nome: 'Dona da Casa', claims: papeis(['admin']) });
+  assert.equal(motivoDe(res), null);
+  const me = await eu(app, sessaoDe(res)!);
+  assert.equal(me.user.role, 'admin');
+  assert.equal(me.user.name, 'Dona da Casa');
+  assert.equal(me.user.hasPassword, 0, 'conta criada pelo SSO não tem senha');
+  assert.equal(me.workspaces.length, 1);
+  assert.equal(me.workspaces[0].memberRole, 'owner');
+  // Sem senha, o login por senha não entra nela (nem com senha vazia).
+  const semSenha = await app.inject({ method: 'POST', url: '/_admin/auth/login', payload: { email: 'dona@exemplo.com', password: 'qualquer-coisa' } });
+  assert.equal(semSenha.statusCode, 401);
+});
+
+test('SSO: conta desativada não entra', async () => {
+  const app = await appPromise;
+  const id = await criarUsuario('fora@exemplo.com');
+  const admin = await login(app, ADMIN.email, ADMIN.password);
+  const off = await app.inject({ method: 'PUT', url: `/_admin/users/${id}/status`, headers: { cookie: admin }, payload: { disabled: true } });
+  assert.equal(off.statusCode, 200, off.body);
+  const res = await entrarPeloSso(app, { sub: 'sub-fora', email: 'fora@exemplo.com' });
+  assert.equal(motivoDe(res), 'conta-desativada');
+  assert.equal(sessaoDe(res), null);
+  // E a tentativa não deixa o SSO vinculado à conta desativada.
+  const conta = await (await getDb()).get<{ ssoSub: string | null }>('SELECT ssoSub FROM users WHERE id = ?', [id]);
+  assert.equal(conta!.ssoSub, null);
+});
+
+test('SSO: SSO_ONLY fecha o login por senha', async () => {
   const app = await appPromise;
   await login(app, ADMIN.email, ADMIN.password); // a senha ainda funciona
   process.env.SSO_ONLY = 'true';
-  const fechado = await app.inject({ method: 'POST', url: '/_admin/auth/login', payload: { email: ADMIN.email, password: ADMIN.password } });
-  assert.equal(fechado.statusCode, 403);
-  delete process.env.SSO_ONLY;
+  try {
+    const fechado = await app.inject({ method: 'POST', url: '/_admin/auth/login', payload: { email: ADMIN.email, password: ADMIN.password } });
+    assert.equal(fechado.statusCode, 403);
+  } finally {
+    delete process.env.SSO_ONLY;
+  }
 });
