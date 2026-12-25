@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import path from 'path';
 import fs from 'fs';
 import type { Db } from './database';
+import { ACCOUNT_TABLES, markExistingRows } from './contas';
 
 /**
  * Driver SQLite (node:sqlite, sem dependência nativa): um arquivo local, usado quando DATABASE_URL não está
@@ -69,10 +70,11 @@ async function columnExists(db: Db, table: string, column: string): Promise<bool
   return cols.some((c) => c.name === column);
 }
 
-async function addColumnIfMissing(db: Db, table: string, column: string, definition: string) {
-  if (!(await columnExists(db, table, column))) {
-    await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-  }
+/** Devolve true quando a coluna foi criada agora (banco de uma versão anterior). */
+async function addColumnIfMissing(db: Db, table: string, column: string, definition: string): Promise<boolean> {
+  if (await columnExists(db, table, column)) return false;
+  await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
 }
 
 export async function createSchema(db: Db) {
@@ -183,6 +185,16 @@ export async function createSchema(db: Db) {
   await addColumnIfMissing(db, 'users', 'lockedUntil', 'TEXT');
   await addColumnIfMissing(db, 'users', 'tokenVersion', 'INTEGER NOT NULL DEFAULT 0');
   await addColumnIfMissing(db, 'users', 'failedLoginSince', 'TEXT');
+
+  // Cadastro público (veja db/contas.ts): só colunas e tabelas novas; nada é apagado nem reescrito.
+  const semConfirmacao = await addColumnIfMissing(db, 'users', 'emailVerified', 'INTEGER NOT NULL DEFAULT 0');
+  await addColumnIfMissing(db, 'users', 'ssoSub', 'TEXT');
+  await addColumnIfMissing(db, 'users', 'disabledAt', 'TEXT');
+  await addColumnIfMissing(db, 'users', 'selfSignup', 'INTEGER NOT NULL DEFAULT 0');
+  const semRaiz = await addColumnIfMissing(db, 'workspaces', 'rootPaths', 'INTEGER NOT NULL DEFAULT 0');
+  await db.exec(ACCOUNT_TABLES);
+  await markExistingRows(db, { users: semConfirmacao, workspaces: semRaiz });
+
   await db.exec('CREATE INDEX IF NOT EXISTS idx_records_lookup ON records(endpointId, scopeKey, recordId)');
   await db.exec('CREATE INDEX IF NOT EXISTS idx_request_logs_endpoint_time ON request_logs(endpointId, timestamp DESC)');
   await db.exec('CREATE INDEX IF NOT EXISTS idx_endpoints_workspace ON endpoints(workspaceId)');
