@@ -68,8 +68,10 @@ async function initDb(): Promise<Db> {
     await bootstrapFirstAdmin(tx);
 
     // Endpoints sem workspace (ex.: exemplos criados por versões antigas) ficavam invisíveis no painel:
-    // passam a pertencer ao workspace mais antigo.
-    const oldestWs = await tx.get<{ id: string }>('SELECT id FROM workspaces ORDER BY createdAt ASC LIMIT 1');
+    // passam a pertencer ao workspace mais antigo de um administrador (nunca ao de uma conta comum).
+    const oldestWs = await tx.get<{ id: string }>(
+      "SELECT w.id FROM workspaces w JOIN users u ON u.id = w.ownerId WHERE u.role = 'admin' ORDER BY w.createdAt ASC LIMIT 1"
+    );
     if (oldestWs) {
       await tx.run('UPDATE endpoints SET workspaceId = ? WHERE workspaceId IS NULL', [oldestWs.id]);
     }
@@ -91,12 +93,26 @@ export async function storedJwtSecret(): Promise<string> {
 }
 
 /**
- * Primeiro boot (sem nenhum usuário): cria o administrador, o workspace principal e os mocks de exemplo.
+ * Primeiro boot (sem nenhum usuário): cria o administrador de ADMIN_EMAIL, o workspace principal e os mocks de exemplo.
  * A senha vem de ADMIN_PASSWORD; sem ela, é gerada aleatoriamente e exibida uma única vez no log.
+ *
+ * Sem ADMIN_EMAIL nenhum administrador é criado por e-mail: não existe mais endereço padrão (o antigo,
+ * admin@mockforge.com, não pertence a quem opera a instância). O primeiro administrador entra então pelo SSO, com o
+ * papel de administrador do projeto configurado.
  */
 async function bootstrapFirstAdmin(db: Db) {
   const { count } = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM users'))!;
   if (count > 0) return;
+
+  const emailFromEnv = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const emailValid = Boolean(emailFromEnv && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFromEnv) && emailFromEnv.length <= 255);
+  if (!emailValid) {
+    console.warn(
+      (emailFromEnv ? '⚠️  ADMIN_EMAIL não é um e-mail válido e foi ignorada. ' : '⚠️  ADMIN_EMAIL não definida. ') +
+        'Nenhum administrador foi criado: defina ADMIN_EMAIL (e ADMIN_PASSWORD) e reinicie, ou entre pelo SSO com o papel de administrador.'
+    );
+    return;
+  }
 
   const fromEnv = process.env.ADMIN_PASSWORD;
   const password = fromEnv && fromEnv.length >= 8 ? fromEnv : randomBytes(12).toString('base64url');
@@ -104,20 +120,15 @@ async function bootstrapFirstAdmin(db: Db) {
     console.warn('⚠️  ADMIN_PASSWORD tem menos de 8 caracteres e foi ignorada; uma senha aleatória foi gerada.');
   }
 
-  // ADMIN_EMAIL define o e-mail do primeiro administrador (de preferência o mesmo do SSO); sem ela, o padrão.
-  const emailFromEnv = process.env.ADMIN_EMAIL?.trim().toLowerCase();
-  const emailValid = Boolean(emailFromEnv && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailFromEnv) && emailFromEnv.length <= 255);
-  if (emailFromEnv && !emailValid) {
-    console.warn('⚠️  ADMIN_EMAIL não é um e-mail válido e foi ignorada; usando admin@mockforge.com.');
-  }
-  const adminEmail = emailValid ? emailFromEnv! : 'admin@mockforge.com';
+  const adminEmail = emailFromEnv!;
   const adminId = randomUUID();
-  await db.run('INSERT INTO users (id, name, email, password, role) VALUES (?, ?, ?, ?, ?)', [
+  // emailVerified = 1: o endereço foi escolhido por quem opera a instância.
+  await db.run('INSERT INTO users (id, name, email, password, role, emailVerified) VALUES (?, ?, ?, ?, ?, 1)', [
     adminId, 'Administrador', adminEmail, await bcrypt.hash(password, 10), 'admin'
   ]);
 
   const wsId = randomUUID();
-  await db.run('INSERT INTO workspaces (id, name, description, ownerId) VALUES (?, ?, ?, ?)', [
+  await db.run('INSERT INTO workspaces (id, name, description, ownerId, rootPaths) VALUES (?, ?, ?, ?, 1)', [
     wsId, 'Workspace Principal', 'Workspace padrão', adminId
   ]);
   await db.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [
