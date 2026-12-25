@@ -6,11 +6,13 @@ interface Props {
   onChange: (patch: EndpointForm) => void;
   workspaces: Workspace[];
   activeWorkspaceId?: string;
+  /** Prefixo do endereço dos mocks do workspace ('' ou '/w/<id>'). */
+  basePath: string;
   headerRows: HeaderRow[];
   onHeaderRowsChange: (rows: HeaderRow[]) => void;
 }
 
-export function ConfigTab({ form, onChange, workspaces, activeWorkspaceId, headerRows, onHeaderRowsChange }: Props) {
+export function ConfigTab({ form, onChange, workspaces, activeWorkspaceId, basePath, headerRows, onHeaderRowsChange }: Props) {
   const updateRow = (idx: number, patch: Partial<HeaderRow>) =>
     onHeaderRowsChange(headerRows.map((row, i) => (i === idx ? { ...row, ...patch } : row)));
 
@@ -46,6 +48,17 @@ export function ConfigTab({ form, onChange, workspaces, activeWorkspaceId, heade
           <span className="field-hint">
             Use <code>:nome</code> para parâmetros e <code>?campo=valor</code> para exigir uma query.
           </span>
+          {basePath && (
+            <span className="field-hint">
+              Os mocks deste workspace respondem em{' '}
+              <code>
+                {window.location.origin}
+                {basePath}
+                {form.path ? (form.path.startsWith('/') ? form.path : `/${form.path}`) : '/...'}
+              </code>
+              .
+            </span>
+          )}
         </div>
 
         <div className="form-group">

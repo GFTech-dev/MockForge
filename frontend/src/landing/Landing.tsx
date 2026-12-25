@@ -204,10 +204,10 @@ export default function Landing() {
                   Abra <code>http://localhost:3001</code>.
                 </li>
                 <li className="lp-line" style={vars({ '--i': 1 })}>
-                  Entre com <code>admin@mockforge.com</code> e a senha de <code>ADMIN_PASSWORD</code> (mínimo 8 caracteres).
+                  Entre com o e-mail de <code>ADMIN_EMAIL</code> e a senha de <code>ADMIN_PASSWORD</code> (mínimo 8 caracteres).
                 </li>
                 <li className="lp-line" style={vars({ '--i': 2 })}>
-                  Sem essa variável, o MockForge gera uma senha e a mostra uma única vez em <code>docker logs mockforge</code>.
+                  Sem <code>ADMIN_PASSWORD</code>, o MockForge gera uma senha e a mostra uma única vez em <code>docker logs mockforge</code>.
                 </li>
               </ol>
               <div className="lp-actions">

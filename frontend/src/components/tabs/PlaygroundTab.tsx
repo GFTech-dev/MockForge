@@ -6,6 +6,8 @@ import { generateSnippet, SNIPPET_LANGUAGES, type SnippetLanguage } from '../../
 import { useFeedback } from '../Feedback';
 
 interface Props {
+  /** Prefixo do endereço dos mocks do workspace ('' ou '/w/<id>'). */
+  basePath: string;
   path: string;
   defaultMethod: string;
   apiKey?: string | null;
@@ -16,7 +18,9 @@ interface Props {
 const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
 const EDITOR_OPTIONS = { minimap: { enabled: false }, fontSize: 13 };
 
-export function PlaygroundTab({ path, defaultMethod, apiKey, onRequestDone }: Props) {
+export function PlaygroundTab({ basePath, path: mockPath, defaultMethod, apiKey, onRequestDone }: Props) {
+  // Endereço em que o mock responde de verdade: o do workspace mais o caminho cadastrado.
+  const path = mockPath ? `${basePath}${mockPath.startsWith('/') ? '' : '/'}${mockPath}` : '';
   const { notify } = useFeedback();
   const [method, setMethod] = useState(defaultMethod === 'ALL' ? 'GET' : defaultMethod);
   const [body, setBody] = useState('{\n  "key": "value"\n}');

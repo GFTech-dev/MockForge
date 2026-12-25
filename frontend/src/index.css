@@ -713,6 +713,37 @@ a.login-submit {
   line-height: 1.5;
 }
 
+/* Aviso que não é erro (ex.: "enviamos um link para o seu e-mail"). */
+.login-notice {
+  border: 1px solid var(--login-border);
+  color: var(--login-text-muted);
+  padding: 0.75rem;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.login-links {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.login-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--login-text-muted);
+  font-size: 0.8125rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.login-link:hover,
+.login-link:focus-visible {
+  color: #fff;
+}
+
 /* ===================================================================
    Utilitários
    =================================================================== */

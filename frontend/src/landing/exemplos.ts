@@ -7,6 +7,7 @@
 
 export const DOCKER_RUN = `docker run -d \\
   -p 3001:3001 \\
+  -e ADMIN_EMAIL='voce@exemplo.com' \\
   -e ADMIN_PASSWORD='defina-uma-senha-forte' \\
   -v $(pwd)/data:/app/data \\
   --name mockforge \\
@@ -20,6 +21,7 @@ export const DOCKER_COMPOSE = `services:
     ports:
       - "3001:3001"
     environment:
+      - ADMIN_EMAIL=voce@exemplo.com
       - ADMIN_PASSWORD=defina-uma-senha-forte
     volumes:
       - ./data:/app/data`;
