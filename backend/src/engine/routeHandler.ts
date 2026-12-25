@@ -4,6 +4,8 @@ import { generateMockFromTemplate, parseUserSchema, TemplateTooLargeError } from
 import { findBestMatch, describeStatefulTarget } from './routeMatcher';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { isAllowedResponseHeader } from '../validation';
+import { WORKSPACE_PREFIX } from '../auth/accounts';
+import { allowMockRequest, pruneLogs, quotas, restrictedAccount } from '../quotas';
 
 function parseJsonObject(text: string | null | undefined): Record<string, any> {
   if (!text) return {};
@@ -49,8 +51,27 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
   const url = new URL(request.url, 'http://mockforge.local');
   const pathname = url.pathname;
 
+  // Cada workspace tem o próprio endereço: /w/<id do workspace>/<caminho do mock>, onde só os mocks dele concorrem.
+  // Na raiz do host só respondem os workspaces marcados para isso (rootPaths: os que já existiam e os de
+  // administrador). Assim o mock de uma conta nunca toma o lugar, nem passa na frente, do mock de outra.
+  let routePath = pathname;
+  let scopedWorkspace: string | null = null;
+  if (pathname.startsWith(WORKSPACE_PREFIX)) {
+    const rest = pathname.slice(WORKSPACE_PREFIX.length);
+    const slash = rest.indexOf('/');
+    const wsId = slash === -1 ? rest : rest.slice(0, slash);
+    if (wsId && (await db.get('SELECT id FROM workspaces WHERE id = ?', [wsId]))) {
+      scopedWorkspace = wsId;
+      routePath = slash === -1 ? '/' : rest.slice(slash);
+    }
+  }
+
   // Ordem fixa: no empate de pontuação vence sempre o mock mais antigo (antes dependia da ordem do banco).
-  const allEndpoints = await db.all('SELECT * FROM endpoints ORDER BY createdAt ASC, id ASC');
+  const allEndpoints = scopedWorkspace
+    ? await db.all('SELECT * FROM endpoints WHERE workspaceId = ? ORDER BY createdAt ASC, id ASC', [scopedWorkspace])
+    : await db.all(
+        'SELECT e.* FROM endpoints e JOIN workspaces w ON w.id = e.workspaceId WHERE w.rootPaths = 1 ORDER BY e.createdAt ASC, e.id ASC'
+      );
 
   // Se a requisição traz uma API key, workspaces com essa chave ganham o desempate em rotas iguais.
   const apiKey = providedApiKey(request);
@@ -68,15 +89,29 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
       method: reqMethod
     });
 
-  const match = findBestMatch(allEndpoints, reqMethod, pathname, url.searchParams, preferred);
+  const match = findBestMatch(allEndpoints, reqMethod, routePath, url.searchParams, preferred);
   if (!match) return notFound();
 
   const endpoint = match.endpoint;
 
   // Workspace protegido por API key. Mock cujo workspace não existe mais (órfão) não é servido: sem o workspace
-  // não há como conferir a chave de API que o protegia.
-  const workspace = await db.get<{ apiKey: string | null }>('SELECT apiKey FROM workspaces WHERE id = ?', [endpoint.workspaceId]);
-  if (!workspace) return notFound();
+  // não há como conferir a chave de API que o protegia. O da conta desativada pelo administrador também não.
+  const workspace = await db.get<{ apiKey: string | null; ownerRole: string | null; ownerSelfSignup: number | null; ownerDisabledAt: string | null }>(
+    `SELECT w.apiKey as apiKey, u.role as ownerRole, u.selfSignup as ownerSelfSignup, u.disabledAt as ownerDisabledAt
+     FROM workspaces w LEFT JOIN users u ON u.id = w.ownerId WHERE w.id = ?`,
+    [endpoint.workspaceId]
+  );
+  if (!workspace || workspace.ownerDisabledAt) return notFound();
+
+  // Os workspaces das contas públicas têm cotas (veja quotas.ts); os do administrador, não.
+  const limits = restrictedAccount({ role: workspace.ownerRole, selfSignup: workspace.ownerSelfSignup }) ? quotas() : null;
+  if (limits && !allowMockRequest(endpoint.workspaceId, limits.mockRequestsPerMinute)) {
+    reply.header('Retry-After', '60');
+    return reply.status(429).send({
+      error: 'Too Many Requests',
+      message: `Este workspace passou de ${limits.mockRequestsPerMinute} chamadas por minuto. Tente de novo em instantes.`
+    });
+  }
   if (workspace.apiKey && !(apiKey && safeEqual(apiKey, workspace.apiKey))) {
     return reply.status(401).send({
       error: 'Unauthorized',
@@ -86,16 +121,19 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
 
   const shouldSimulateError = endpoint.errorRate > 0 && Math.random() * 100 < endpoint.errorRate;
 
-  if (endpoint.delayMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, Math.min(endpoint.delayMs, 60_000)));
+  const delayMs = Math.min(endpoint.delayMs, limits ? limits.delayMs : 60_000);
+  if (delayMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
 
-  const logRequest = (statusCode: number) =>
-    db.run(
+  const logRequest = async (statusCode: number) => {
+    await db.run(
       `INSERT INTO request_logs (id, endpointId, path, method, statusCode, responseDelay, isSimulatedError)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [randomUUID(), endpoint.id, pathname, reqMethod, statusCode, endpoint.delayMs, shouldSimulateError ? 1 : 0]
+      [randomUUID(), endpoint.id, pathname, reqMethod, statusCode, delayMs, shouldSimulateError ? 1 : 0]
     );
+    if (limits) await pruneLogs(db, endpoint.id, limits.logsPerEndpoint);
+  };
 
   if (shouldSimulateError) {
     await logRequest(500);
@@ -155,6 +193,19 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
   const body = request.body;
   const isObjectBody = body !== null && typeof body === 'object' && !Array.isArray(body);
 
+  // Cotas do que os mocks stateful guardam (qualquer visitante grava neles): registros por workspace e tamanho.
+  const tooBig = (data: string) => Boolean(limits && data.length > limits.recordChars);
+  const recordTooLarge = () =>
+    send(413, { error: 'Payload Too Large', message: `Cada registro pode ter até ${limits!.recordChars} caracteres neste workspace.` });
+  const roomFor = async (adding: number) => {
+    if (!limits) return true;
+    const { count } = (await db.get<{ count: number }>(
+      'SELECT COUNT(*) as count FROM records WHERE endpointId IN (SELECT id FROM endpoints WHERE workspaceId = ?)',
+      [endpoint.workspaceId]
+    ))!;
+    return count + adding <= limits.recordsPerWorkspace;
+  };
+
   if (reqMethod === 'POST') {
     if (body !== undefined && !isObjectBody) {
       return send(400, { error: 'Bad Request', message: 'O corpo do POST deve ser um objeto JSON.' });
@@ -166,8 +217,16 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
       return send(409, { error: 'Conflict', message: `Já existe um registro com ID ${newId}.` });
     }
     const record = { ...payload, id: payload.id ?? newId };
+    const data = JSON.stringify(record);
+    if (tooBig(data)) return recordTooLarge();
+    if (!(await roomFor(1))) {
+      return send(507, {
+        error: 'Insufficient Storage',
+        message: `Este workspace chegou ao limite de ${limits!.recordsPerWorkspace} registros guardados. Apague registros ou resete a massa de dados do mock.`
+      });
+    }
     await db.run('INSERT INTO records (id, endpointId, scopeKey, recordId, data) VALUES (?, ?, ?, ?, ?)', [
-      randomUUID(), endpoint.id, scopeKey, newId, JSON.stringify(record)
+      randomUUID(), endpoint.id, scopeKey, newId, data
     ]);
     return send(201, record);
   }
@@ -193,8 +252,14 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
       return tooLarge(err);
     }
     const items: any[] = [];
+    // Sem espaço na cota, a massa inicial é devolvida sem ser guardada.
+    const persist = await roomFor(generated.length);
     for (const item of generated) {
       if (item.id === undefined || item.id === null) item.id = randomUUID();
+      if (!persist) {
+        items.push(item);
+        continue;
+      }
       await db.run('INSERT INTO records (id, endpointId, scopeKey, recordId, data) VALUES (?, ?, ?, ?, ?)', [
         randomUUID(), endpoint.id, scopeKey, String(item.id), JSON.stringify(item)
       ]);
@@ -216,7 +281,9 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     const updated = reqMethod === 'PUT'
       ? { ...(body as Record<string, any>), id: current.id }
       : { ...current, ...(body as Record<string, any>), id: current.id };
-    await db.run('UPDATE records SET data = ? WHERE id = ?', [JSON.stringify(updated), row.id]);
+    const data = JSON.stringify(updated);
+    if (tooBig(data)) return recordTooLarge();
+    await db.run('UPDATE records SET data = ? WHERE id = ?', [data, row.id]);
     return send(200, updated);
   }
 
