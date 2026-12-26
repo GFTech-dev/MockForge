@@ -41,7 +41,8 @@ const SIGNUP_OFF = 'O cadastro por e-mail e senha está desligado nesta instânc
 const RESET_OFF = 'A redefinição de senha por e-mail está desligada nesta instância.';
 const MAIL_CAP = 'O limite de envio de e-mails desta hora foi atingido. Tente de novo mais tarde.';
 const BAD_CONFIRM_LINK = 'Link inválido ou vencido. Peça o cadastro de novo.';
-const BAD_RESET_LINK = 'Link inválido ou vencido. Peça a redefinição de novo.';
+const CONFIRM_FAILED = 'Não foi possível criar a conta agora. Tente de novo em instantes: o link continua valendo.';
+const BAD_RESET_LINK ='Link inválido ou vencido. Peça a redefinição de novo.';
 
 export async function accountRoutes(fastify: FastifyInstance) {
   const auth = { preHandler: [fastify.authenticate] };
@@ -78,19 +79,24 @@ export async function accountRoutes(fastify: FastifyInstance) {
     const db = await getDb();
     const passwordHash = await bcrypt.hash(body.password, 10);
 
-    const row = await consumeToken(db, 'confirm', body.token);
-    if (!row) return reply.status(400).send({ error: BAD_CONFIRM_LINK });
-    // O e-mail ganhou conta depois do pedido (ex.: a pessoa entrou pelo SSO): o link não define senha nela.
-    if (await db.get('SELECT id FROM users WHERE lower(email) = ?', [row.email])) {
-      return reply.status(400).send({ error: BAD_CONFIRM_LINK });
-    }
+    // Consumo do link e criação da conta na mesma transação: se a criação falhar, o link volta a valer (antes ele
+    // ficava gasto e a pessoa precisava pedir o cadastro de novo).
+    let email: string | null;
     try {
-      await createAccount(db, { name: body.name, email: row.email, passwordHash, role: 'user', emailVerified: true });
+      email = await db.transaction(async (tx) => {
+        const row = await consumeToken(tx, 'confirm', body.token);
+        if (!row) return null;
+        // O e-mail ganhou conta depois do pedido (ex.: a pessoa entrou pelo SSO): o link não define senha nela.
+        if (await tx.get('SELECT id FROM users WHERE lower(email) = ?', [row.email])) return null;
+        await createAccount(tx, { name: body.name, email: row.email, passwordHash, role: 'user', emailVerified: true });
+        return row.email;
+      });
     } catch (err) {
       request.log.warn({ err }, 'cadastro: confirmação não criou a conta');
-      return reply.status(400).send({ error: BAD_CONFIRM_LINK });
+      return reply.status(500).send({ error: CONFIRM_FAILED });
     }
-    return reply.status(201).send({ success: true, email: row.email, message: 'Conta criada. Entre com o seu e-mail e a sua senha.' });
+    if (!email) return reply.status(400).send({ error: BAD_CONFIRM_LINK });
+    return reply.status(201).send({ success: true, email, message: 'Conta criada. Entre com o seu e-mail e a sua senha.' });
   });
 
   fastify.post('/_admin/auth/forgot-password', perHour(5), async (request, reply) => {

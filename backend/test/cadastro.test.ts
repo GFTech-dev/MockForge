@@ -76,6 +76,32 @@ test('cadastro: o pedido não cria conta; o link do e-mail usa PUBLIC_URL e a co
   assert.equal(me.workspaces[0].mockBasePath, `/w/${me.workspaces[0].id}`);
 });
 
+test('cadastro: falha ao criar a conta não gasta o link (consumo e criação na mesma transação)', async () => {
+  const email = 'falha@exemplo.com';
+  await post('/_admin/auth/signup', { email });
+  const token = await tokenDoEmail(email, 'confirmar');
+  const db = await getDb();
+
+  // Sem a tabela dos integrantes, a criação quebra no meio (o usuário já foi inserido, o workspace também).
+  await db.exec('ALTER TABLE workspace_members RENAME TO workspace_members_fora');
+  let falhou;
+  try {
+    falhou = await post('/_admin/auth/confirm', { token, name: 'Falha', password: 'senha-da-falha-1' });
+  } finally {
+    await db.exec('ALTER TABLE workspace_members_fora RENAME TO workspace_members');
+  }
+  assert.equal(falhou.statusCode, 500, falhou.body);
+  assert.match(falhou.json().error, /link continua valendo/);
+  assert.equal(await usuario(email), undefined, 'nada da conta ficou pela metade');
+  const { usedAt } = (await db.get<{ usedAt: string | null }>('SELECT usedAt FROM auth_tokens WHERE tokenHash = ?', [hashToken(token)]))!;
+  assert.equal(usedAt, null, 'o link não foi gasto');
+
+  // O mesmo link cria a conta na tentativa seguinte.
+  const ok = await post('/_admin/auth/confirm', { token, name: 'Falha', password: 'senha-da-falha-1' });
+  assert.equal(ok.statusCode, 201, ok.body);
+  await login(app, email, 'senha-da-falha-1');
+});
+
 test('cadastro: a resposta não revela se o e-mail já tem conta, e nenhum e-mail sai para quem já tem', async () => {
   await cadastrar(app, 'existe@exemplo.com', 'senha-existente-1');
   await passarUmMinuto('existe@exemplo.com');
