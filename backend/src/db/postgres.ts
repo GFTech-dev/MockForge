@@ -1,6 +1,7 @@
 import pg from 'pg';
 import type { Db } from './database';
 import { ACCOUNT_TABLES, markExistingRows } from './contas';
+import { hashStoredApiKeys } from './chaves';
 
 /**
  * Driver Postgres (pacote pg), usado quando DATABASE_URL está definida. Traduz o SQL das rotas, escrito para o
@@ -221,6 +222,14 @@ export async function createSchema(db: Db) {
   `);
   await db.exec(ACCOUNT_TABLES);
   await markExistingRows(db, { users: semConfirmacao, workspaces: semRaiz });
+
+  // Chave de API só como hash (veja db/chaves.ts); as que estavam em claro são convertidas e continuam valendo.
+  await db.exec(`
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS apiKeyHash TEXT;
+    ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS apiKeyPrefix TEXT;
+  `);
+  await hashStoredApiKeys(db);
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_api_key_hash ON workspaces(apiKeyHash)');
 }
 
 async function hasColumn(db: Db, table: string, column: string): Promise<boolean> {

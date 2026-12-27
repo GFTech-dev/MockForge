@@ -6,12 +6,25 @@ export const WORKSPACE_PREFIX = '/w/';
 
 export const mockBasePath = (ws: { id: string; rootPaths?: number | null }) => (ws.rootPaths ? '' : `${WORKSPACE_PREFIX}${ws.id}`);
 
+/**
+ * Colunas do workspace que o painel recebe (consulta com a tabela como `w`). Da chave de API saem só se ela existe
+ * (hasApiKey) e o começo dela (apiKeyPrefix): o hash não sai do banco, e o valor inteiro não está guardado.
+ */
+export const WORKSPACE_COLUMNS =
+  'w.id, w.name, w.description, w.ownerId, w.rootPaths, w.createdAt, w.updatedAt, w.apiKeyPrefix, ' +
+  'CASE WHEN w.apiKeyHash IS NULL THEN 0 ELSE 1 END as hasApiKey';
+
 /** Workspace como o painel recebe: com o prefixo do endereço dos mocks dele. */
-export const workspaceView = <T extends { id: string; rootPaths?: number | null }>(ws: T) => ({ ...ws, mockBasePath: mockBasePath(ws) });
+export const workspaceView = <T extends { id: string; rootPaths?: number | null; hasApiKey?: unknown; apiKeyPrefix?: string | null }>(ws: T) => ({
+  ...ws,
+  hasApiKey: Boolean(ws.hasApiKey),
+  apiKeyPrefix: ws.hasApiKey ? ws.apiKeyPrefix ?? '' : null,
+  mockBasePath: mockBasePath(ws)
+});
 
 export async function workspacesOf(db: Db, userId: string) {
   const rows = await db.all(`
-    SELECT w.*, wm.role as memberRole
+    SELECT ${WORKSPACE_COLUMNS}, wm.role as memberRole
     FROM workspaces w
     JOIN workspace_members wm ON w.id = wm.workspaceId
     WHERE wm.userId = ?

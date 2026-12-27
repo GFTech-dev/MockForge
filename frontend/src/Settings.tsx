@@ -1,8 +1,9 @@
 import { useState, useEffect, type CSSProperties, type FormEvent } from 'react';
-import { X, Users, Key, Building, Plus, Trash2, Shield, Eye, EyeOff } from 'lucide-react';
+import { X, Users, Key, Building, Plus, Trash2, Shield } from 'lucide-react';
 import type { ConfirmOptions } from './components/Feedback';
 import type { User, Workspace } from './types';
 import { parseDbDate } from './lib/dates';
+import { copyText } from './lib/clipboard';
 
 interface Member {
   id: string;
@@ -21,7 +22,8 @@ interface SettingsProps {
   onWorkspacesChange?: () => void;
 }
 
-const maskKey = (key: string) => (key.length > 12 ? `${key.slice(0, 8)}${'•'.repeat(24)}${key.slice(-4)}` : '•'.repeat(key.length));
+// O servidor guarda só o hash da chave: depois de gerada, o painel conhece apenas o começo dela.
+const maskKey = (prefix: string) => `${prefix}${'•'.repeat(28)}`;
 
 export type SettingsTab = 'profile' | 'workspaces' | 'users';
 
@@ -50,7 +52,8 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showApiKey, setShowApiKey] = useState(false);
+  // Chave recém-gerada (e o workspace dela): fica só na memória desta tela, até ela fechar ou outra chave ser gerada.
+  const [newApiKey, setNewApiKey] = useState<{ wsId: string; key: string } | null>(null);
   const [ssoEnabled, setSsoEnabled] = useState(false);
   const [unlinkPassword, setUnlinkPassword] = useState('');
 
@@ -293,8 +296,9 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
     });
     if (res.ok) {
       const data = await res.json();
-      showNotification(action === 'revoke' ? 'Chave de API removida. Workspace agora é público.' : 'Nova Chave de API gerada com sucesso!', 'success');
-      setSelectedWs(selectedWs ? { ...selectedWs, apiKey: data.apiKey } : null);
+      showNotification(action === 'revoke' ? 'Chave de API removida. Workspace agora é público.' : 'Nova Chave de API gerada. Copie-a agora: ela não será exibida de novo.', 'success');
+      setNewApiKey(data.apiKey && selectedWs ? { wsId: selectedWs.id, key: data.apiKey } : null);
+      setSelectedWs(selectedWs ? { ...selectedWs, hasApiKey: Boolean(data.apiKey), apiKeyPrefix: data.apiKeyPrefix ?? null } : null);
       fetchWorkspaces(); // Update list to reflect changes
     } else {
       const d = await res.json();
@@ -316,6 +320,8 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
     fontWeight: isActive ? 600 : 500,
     transition: 'all 0.2s'
   });
+
+  const shownApiKey = selectedWs && newApiKey?.wsId === selectedWs.id ? newApiKey.key : null;
 
   return (
     <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(4px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem' }}>
@@ -477,15 +483,22 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                           Se uma Chave de API for gerada, todos os endpoints deste workspace exigirão autenticação (via cabeçalho <code>X-Api-Key</code> ou <code>Authorization: Bearer</code>).
                         </p>
                         
-                        {selectedWs.apiKey ? (
+                        {selectedWs.hasApiKey ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                              <input type="text" readOnly aria-label="Chave de API do workspace" value={showApiKey ? selectedWs.apiKey : maskKey(selectedWs.apiKey)} className="form-control" style={{ flex: 1, fontFamily: 'monospace', color: 'var(--primary)' }} />
-                              <button type="button" onClick={() => setShowApiKey(!showApiKey)} className="btn-icon" aria-label={showApiKey ? 'Ocultar chave' : 'Mostrar chave'} title={showApiKey ? 'Ocultar chave' : 'Mostrar chave'}>
-                                {showApiKey ? <EyeOff size={16} /> : <Eye size={16} />}
-                              </button>
-                              <button onClick={() => { navigator.clipboard.writeText(selectedWs.apiKey ?? ""); showNotification('Chave copiada!', 'success'); }} className="btn-primary">Copiar</button>
+                              <input type="text" readOnly aria-label="Chave de API do workspace" value={shownApiKey ?? maskKey(selectedWs.apiKeyPrefix ?? '')} className="form-control" style={{ flex: 1, fontFamily: 'monospace', color: 'var(--primary)' }} />
+                              {shownApiKey && (
+                                <button onClick={async () => {
+                                  const copied = await copyText(shownApiKey);
+                                  showNotification(copied ? 'Chave copiada!' : 'Não foi possível copiar. Selecione a chave no campo e copie manualmente.', copied ? 'success' : 'error');
+                                }} className="btn-primary">Copiar</button>
+                              )}
                             </div>
+                            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: 0 }}>
+                              {shownApiKey
+                                ? 'Copie a chave agora: por segurança, ela não será exibida de novo depois que você sair desta tela.'
+                                : 'Por segurança, a chave só é exibida uma vez, quando é gerada. Se você a perdeu, gere uma nova (a atual deixa de valer).'}
+                            </p>
                             <div style={{ display: 'flex', gap: '1rem', marginTop: '0.5rem' }}>
                               <button onClick={() => handleApiKey('generate')} className="btn-primary" style={{ background: 'transparent', border: '1px solid var(--primary)', color: 'var(--primary)' }}>Gerar Nova Chave</button>
                               <button onClick={() => setConfirmDialog({ msg: 'Remover a chave tornará todos os endpoints deste workspace públicos. Deseja continuar?', onConfirm: () => handleApiKey('revoke') })} style={{ background: 'transparent', border: '1px solid var(--method-delete)', color: 'var(--method-delete)', padding: '8px 12px', borderRadius: '6px', cursor: 'pointer' }}>Remover / Tornar Público</button>

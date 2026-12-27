@@ -19,7 +19,7 @@ export async function workspaceRoutes(fastify: FastifyInstance) {
     const { wsId } = request.params as { wsId: string };
     const db = await getDb();
 
-    const workspace = await db.get('SELECT id, name, apiKey, rootPaths FROM workspaces WHERE id = ?', [wsId]);
+    const workspace = await db.get('SELECT id, name, rootPaths, CASE WHEN apiKeyHash IS NULL THEN 0 ELSE 1 END as hasApiKey FROM workspaces WHERE id = ?', [wsId]);
     if (!workspace) return reply.status(404).send({ error: 'Workspace não encontrado.' });
     if (!(await requireWorkspaceAccess(request, reply, wsId))) return;
 
