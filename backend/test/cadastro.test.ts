@@ -41,9 +41,10 @@ test('cadastro: o pedido não cria conta; o link do e-mail usa PUBLIC_URL e a co
   const mensagem = caixa.find((m) => m.to === 'ana@exemplo.com')!;
   assert.ok(mensagem, 'o e-mail de confirmação foi enviado');
   const link = /https?:\/\/\S+/.exec(mensagem.text)![0];
-  assert.ok(link.startsWith('https://mock.exemplo/?confirmar='), 'o link sai de PUBLIC_URL, não do cabeçalho Host');
+  assert.ok(link.startsWith('https://mock.exemplo/#confirmar='), 'o link sai de PUBLIC_URL, não do cabeçalho Host');
+  assert.equal(new URL(link).search, '', 'o token vai no fragmento, que o navegador não manda ao servidor');
   assert.ok(!mensagem.text.includes('atacante.exemplo') && !mensagem.html.includes('atacante.exemplo'));
-  assert.ok(mensagem.html.includes('https://mock.exemplo/?confirmar='));
+  assert.ok(mensagem.html.includes('https://mock.exemplo/#confirmar='));
   assert.ok(!/<img|https?:\/\/(?!mock\.exemplo)/.test(mensagem.html), 'sem imagem nem endereço externo no HTML');
 
   const token = await tokenDoEmail('ana@exemplo.com', 'confirmar');

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Layers, Server } from 'lucide-react';
+import { hashParams, LINK_PARAMS, linkToken } from '../lib/landing';
 
 /** Tela de carregamento enquanto o painel verifica se já existe uma sessão. */
 export function LoadingScreen() {
@@ -33,14 +34,16 @@ type View = 'login' | 'signup' | 'forgot' | 'confirm' | 'reset';
 /** O link do e-mail, conferido com o servidor ao abrir a tela (sem gastá-lo): só o link que vale mostra o formulário. */
 type LinkState = 'checking' | 'valid' | 'invalid' | 'unknown';
 
-const ENTRY_PARAMS = ['sso_erro', 'confirmar', 'redefinir'];
+const ENTRY_PARAMS = ['sso_erro', ...LINK_PARAMS];
 
-/** Parâmetros da barra de endereço que abrem a tela certa: volta do SSO e links dos e-mails. */
+/**
+ * Parâmetros da barra de endereço que abrem a tela certa: volta do SSO (query string) e links dos e-mails (fragmento;
+ * os links antigos, na query string).
+ */
 function readParams(): { view: View; token: string; error: string } {
-  const params = new URLSearchParams(window.location.search);
-  const motivo = params.get('sso_erro');
-  const confirmar = params.get('confirmar');
-  const redefinir = params.get('redefinir');
+  const motivo = new URLSearchParams(window.location.search).get('sso_erro');
+  const confirmar = linkToken('confirmar');
+  const redefinir = linkToken('redefinir');
   return {
     view: confirmar ? 'confirm' : redefinir ? 'reset' : 'login',
     token: confirmar ?? redefinir ?? '',
@@ -51,10 +54,12 @@ function readParams(): { view: View; token: string; error: string } {
 /** Depois de lidos, saem da barra de endereço: o token do link não fica à vista nem no histórico. */
 function clearParams() {
   const params = new URLSearchParams(window.location.search);
-  if (!ENTRY_PARAMS.some((key) => params.has(key))) return;
+  const inHash = LINK_PARAMS.some((key) => hashParams().has(key));
+  if (!inHash && !ENTRY_PARAMS.some((key) => params.has(key))) return;
   ENTRY_PARAMS.forEach((key) => params.delete(key));
   const rest = params.toString();
-  window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : '') + window.location.hash);
+  // O fragmento que era o link do e-mail sai inteiro; uma âncora comum (#entrar) fica.
+  window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : '') + (inHash ? '' : window.location.hash));
 }
 
 async function postJson(
