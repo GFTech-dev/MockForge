@@ -82,7 +82,10 @@ export interface Workspace {
   id: string;
   name: string;
   description?: string;
-  apiKey?: string | null;
+  /** O workspace exige chave de API. A chave em si não volta do servidor: só aparece uma vez, ao ser gerada. */
+  hasApiKey?: boolean;
+  /** Começo da chave em uso, para reconhecê-la. */
+  apiKeyPrefix?: string | null;
   memberRole?: 'owner' | 'member';
   /** Prefixo do endereço dos mocks deste workspace: '' (raiz do host) ou '/w/<id>'. */
   mockBasePath?: string;

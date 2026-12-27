@@ -3,7 +3,8 @@ import { generateMockFromTemplate, parseUserSchema, TemplateTooLargeError } from
 export interface WorkspaceForSpec {
   id: string;
   name: string;
-  apiKey?: string | null;
+  /** O workspace exige chave de API (a chave em si não está guardada, só o hash). */
+  hasApiKey?: boolean | number | null;
 }
 
 export interface EndpointForSpec {
@@ -186,7 +187,7 @@ export function buildOpenApiSpec(workspace: WorkspaceForSpec, endpoints: Endpoin
     paths
   };
 
-  if (workspace.apiKey) {
+  if (workspace.hasApiKey) {
     spec.components = {
       securitySchemes: {
         ApiKeyAuth: { type: 'apiKey', in: 'header', name: 'X-Api-Key' }

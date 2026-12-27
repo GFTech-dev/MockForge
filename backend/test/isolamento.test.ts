@@ -86,7 +86,7 @@ describe('isolamento dos dados por dono', () => {
     const depois = (await req('GET', `/_admin/endpoints/${mockAna.id}`, ana)).json();
     assert.equal(depois.name, 'Clientes da Ana (v2)');
     assert.equal((await req('GET', `/_admin/endpoints?workspaceId=${wsAna}`, ana)).json().length, 1);
-    assert.equal((await eu(app, ana)).workspaces[0].apiKey, null);
+    assert.equal((await eu(app, ana)).workspaces[0].hasApiKey, false);
   });
 
   it('o Beto não move um mock dele para o workspace da Ana', async () => {
