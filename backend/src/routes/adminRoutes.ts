@@ -343,6 +343,8 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (!body) return;
     if (!(await requireWorkspaceAccess(request, reply, id, { ownerOnly: true, message: 'Acesso negado.' }))) return;
     const db = await getDb();
+    // O administrador passa pela checagem de acesso mesmo com um id que não existe: sem isto, receberia uma chave que não protege nada.
+    if (!(await db.get('SELECT id FROM workspaces WHERE id = ?', [id]))) return reply.status(404).send({ error: 'Workspace não encontrado.' });
 
     if (body.action === 'revoke') {
       await db.run('UPDATE workspaces SET apiKey = NULL, apiKeyHash = NULL, apiKeyPrefix = NULL WHERE id = ?', [id]);

@@ -3,6 +3,7 @@ import { X, Users, Key, Building, Plus, Trash2, Shield } from 'lucide-react';
 import type { ConfirmOptions } from './components/Feedback';
 import type { User, Workspace } from './types';
 import { parseDbDate } from './lib/dates';
+import { copyText } from './lib/clipboard';
 
 interface Member {
   id: string;
@@ -487,7 +488,10 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                               <input type="text" readOnly aria-label="Chave de API do workspace" value={shownApiKey ?? maskKey(selectedWs.apiKeyPrefix ?? '')} className="form-control" style={{ flex: 1, fontFamily: 'monospace', color: 'var(--primary)' }} />
                               {shownApiKey && (
-                                <button onClick={() => { navigator.clipboard.writeText(shownApiKey); showNotification('Chave copiada!', 'success'); }} className="btn-primary">Copiar</button>
+                                <button onClick={async () => {
+                                  const copied = await copyText(shownApiKey);
+                                  showNotification(copied ? 'Chave copiada!' : 'Não foi possível copiar. Selecione a chave no campo e copie manualmente.', copied ? 'success' : 'error');
+                                }} className="btn-primary">Copiar</button>
                               )}
                             </div>
                             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: 0 }}>

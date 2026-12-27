@@ -56,6 +56,14 @@ describe('chave de API do workspace', () => {
     assert.deepEqual(spec.security, [{ ApiKeyAuth: [] }]);
   });
 
+  it('workspace que não existe: gerar ou remover chave responde 404, sem devolver chave', async () => {
+    for (const action of ['generate', 'revoke']) {
+      const res = await painel('POST', '/_admin/workspaces/nao-existe/apikey', { action });
+      assert.equal(res.statusCode, 404);
+      assert.equal(res.json().apiKey, undefined);
+    }
+  });
+
   it('a chave autentica por X-Api-Key e por Authorization: Bearer; outra chave, não', async () => {
     const { apiKey } = (await painel('POST', `/_admin/workspaces/${wsId}/apikey`, { action: 'generate' })).json();
     assert.equal((await mock('/api/chave/protegido')).statusCode, 401);
