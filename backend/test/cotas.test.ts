@@ -7,6 +7,7 @@ process.env.QUOTA_SCHEMA_CHARS = '200';
 process.env.QUOTA_RECORDS_PER_WORKSPACE = '6';
 process.env.QUOTA_RECORD_CHARS = '120';
 process.env.QUOTA_LOGS_PER_ENDPOINT = '5';
+process.env.LOGS_PER_ENDPOINT = '20';
 process.env.QUOTA_DELAY_MS = '30';
 process.env.QUOTA_MOCK_REQUESTS_PER_MINUTE = '1000';
 
@@ -14,7 +15,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
 import { ADMIN, cadastrar, createEndpoint, eu, ligarEmailFalso, login, startApp } from './helpers';
-import { allowMockRequest, quotas } from '../src/quotas';
+import { allowMockRequest, quotas, unrestrictedLogsPerEndpoint } from '../src/quotas';
 import { getDb } from '../src/db/database';
 
 let app: FastifyInstance;
@@ -146,11 +147,32 @@ test('logs: os do mock da conta comum são podados para a cota', async () => {
   // A poda roda a cada 50 chamadas: sobram as 5 da cota mais as que vieram depois da última poda (menos de 50).
   assert.ok(count >= 5 && count < 55, `ficaram ${count} linhas`);
 
-  // Os do administrador não são podados.
-  for (let i = 0; i < 60; i++) await req('GET', '/adm1');
+  // Os do administrador não têm a cota, mas têm teto (LOGS_PER_ENDPOINT): sem ele a tabela cresceria para sempre.
   const idAdm = (await req('GET', `/_admin/endpoints?workspaceId=${wsAdmin}`, admin)).json().find((e: any) => e.path === '/adm1').id;
-  const doAdmin = (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM request_logs WHERE endpointId = ?', [idAdm]))!;
-  assert.equal(doAdmin.count, 60);
+  const doAdmin = async () =>
+    (await db.get<{ count: number }>('SELECT COUNT(*) as count FROM request_logs WHERE endpointId = ?', [idAdm]))!.count;
+  for (let i = 0; i < 110; i++) await req('GET', '/adm1');
+  const comTeto = await doAdmin();
+  assert.ok(comTeto >= 20 && comTeto < 70, `ficaram ${comTeto} linhas`);
+
+  // LOGS_PER_ENDPOINT=0 desliga a poda dos workspaces sem cota.
+  process.env.LOGS_PER_ENDPOINT = '0';
+  try {
+    for (let i = 0; i < 110; i++) await req('GET', '/adm1');
+    assert.equal(await doAdmin(), comTeto + 110);
+  } finally {
+    process.env.LOGS_PER_ENDPOINT = '20';
+  }
+});
+
+test('teto de logs dos workspaces sem cota: 10000 por mock quando a variável não vem', () => {
+  const antes = process.env.LOGS_PER_ENDPOINT;
+  delete process.env.LOGS_PER_ENDPOINT;
+  try {
+    assert.equal(unrestrictedLogsPerEndpoint(), 10_000);
+  } finally {
+    process.env.LOGS_PER_ENDPOINT = antes;
+  }
 });
 
 test('chamadas por minuto aos mocks de um workspace', async () => {
