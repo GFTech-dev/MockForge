@@ -69,8 +69,8 @@ test('SMTP: cadastro de ponta a ponta com o e-mail saindo por SMTP', { skip: !sm
   assert.equal(mensagem.From.Address, 'contato@exemplo.com');
   assert.equal(mensagem.From.Name, 'MockForge');
   assert.equal(mensagem.Subject, 'Confirme o seu cadastro no MockForge');
-  assert.ok(mensagem.HTML.includes('https://mock.exemplo/?confirmar='), 'tem a parte em HTML');
-  const token = new URL(/https:\/\/mock\.exemplo\/\?confirmar=\S+/.exec(mensagem.Text)![0]).searchParams.get('confirmar')!;
+  assert.ok(mensagem.HTML.includes('https://mock.exemplo/#confirmar='), 'tem a parte em HTML');
+  const token = new URLSearchParams(new URL(/https:\/\/mock\.exemplo\/#confirmar=\S+/.exec(mensagem.Text)![0]).hash.slice(1)).get('confirmar')!;
 
   const confirmado = await app.inject({ method: 'POST', url: '/_admin/auth/confirm', payload: { token, name: 'Pelo SMTP', password: 'senha-smtp-123' }, remoteAddress: outroIp() });
   assert.equal(confirmado.statusCode, 201, confirmado.body);

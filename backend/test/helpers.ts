@@ -66,12 +66,12 @@ export function ligarEmailFalso() {
   });
 }
 
-/** O token do link (?confirmar= ou ?redefinir=) do último e-mail enviado para o endereço. */
+/** O token do link (#confirmar= ou #redefinir=) do último e-mail enviado para o endereço. */
 export async function tokenDoEmail(para: string, parametro: 'confirmar' | 'redefinir'): Promise<string> {
   await mailIdle();
-  const mensagem = [...caixa].reverse().find((m) => m.to === para && m.text.includes(`?${parametro}=`));
-  if (!mensagem) throw new Error(`nenhum e-mail com ?${parametro}= para ${para}`);
-  return new URL(/https?:\/\/\S+/.exec(mensagem.text)![0]).searchParams.get(parametro)!;
+  const mensagem = [...caixa].reverse().find((m) => m.to === para && m.text.includes(`#${parametro}=`));
+  if (!mensagem) throw new Error(`nenhum e-mail com #${parametro}= para ${para}`);
+  return new URLSearchParams(new URL(/https?:\/\/\S+/.exec(mensagem.text)![0]).hash.slice(1)).get(parametro)!;
 }
 
 let ipCount = 0;

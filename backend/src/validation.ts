@@ -3,7 +3,8 @@ import type { FastifyReply } from 'fastify';
 
 const email = z.string().trim().toLowerCase().max(255).pipe(z.email('E-mail inválido.'));
 const name = z.string().trim().min(1, 'Nome é obrigatório.').max(255);
-const password = z.string().min(6, 'A senha deve possuir no mínimo 6 caracteres.').max(200);
+/** Senha nova, em qualquer caminho (cadastro, redefinição por e-mail, troca no painel, usuário criado pelo administrador). */
+const password = z.string().min(8, 'A senha deve ter no mínimo 8 caracteres.').max(200);
 
 export const loginBody = z.object({
   email: z.string().trim().toLowerCase().min(1, 'E-mail e senha são obrigatórios.').max(255),
@@ -42,14 +43,13 @@ export const resetPasswordBody = z.object({
 
 // --- Cadastro público ---
 
-/** Senha escolhida no cadastro e na redefinição por e-mail (mais longa que o mínimo antigo do painel). */
-const publicPassword = z.string().min(8, 'A senha deve ter no mínimo 8 caracteres.').max(200);
 const linkToken = z.string().min(20, 'Link inválido.').max(200, 'Link inválido.');
 
 export const signupBody = z.object({ email });
-export const confirmSignupBody = z.object({ token: linkToken, name, password: publicPassword });
+export const checkLinkBody = z.object({ kind: z.enum(['confirm', 'reset']), token: linkToken });
+export const confirmSignupBody = z.object({ token: linkToken, name, password });
 export const forgotPasswordBody = z.object({ email });
-export const resetWithTokenBody = z.object({ token: linkToken, newPassword: publicPassword });
+export const resetWithTokenBody = z.object({ token: linkToken, newPassword: password });
 export const unlinkSsoBody = z.object({ currentPassword: z.string().min(1, 'Informe a senha atual.').max(200) });
 export const userStatusBody = z.object({ disabled: z.boolean() });
 

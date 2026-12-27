@@ -1414,3 +1414,17 @@ button:disabled {
   color: var(--text-muted);
   font-size: 0.85rem;
 }
+
+/* ===================================================================
+   Movimento reduzido
+   =================================================================== */
+/* Quem pede menos movimento no sistema fica só com as trocas de opacidade: nada desliza, cresce nem gira, cores e
+   bordas mudam na hora e a rolagem não é animada. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-property: opacity !important;
+    scroll-behavior: auto !important;
+  }
+}
