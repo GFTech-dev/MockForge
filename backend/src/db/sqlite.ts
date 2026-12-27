@@ -3,6 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import type { Db } from './database';
 import { ACCOUNT_TABLES, markExistingRows } from './contas';
+import { hashStoredApiKeys } from './chaves';
 
 /**
  * Driver SQLite (node:sqlite, sem dependência nativa): um arquivo local, usado quando DATABASE_URL não está
@@ -194,6 +195,12 @@ export async function createSchema(db: Db) {
   const semRaiz = await addColumnIfMissing(db, 'workspaces', 'rootPaths', 'INTEGER NOT NULL DEFAULT 0');
   await db.exec(ACCOUNT_TABLES);
   await markExistingRows(db, { users: semConfirmacao, workspaces: semRaiz });
+
+  // Chave de API só como hash (veja db/chaves.ts); as que estavam em claro são convertidas e continuam valendo.
+  await addColumnIfMissing(db, 'workspaces', 'apiKeyHash', 'TEXT');
+  await addColumnIfMissing(db, 'workspaces', 'apiKeyPrefix', 'TEXT');
+  await hashStoredApiKeys(db);
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_workspaces_api_key_hash ON workspaces(apiKeyHash)');
 
   await db.exec('CREATE INDEX IF NOT EXISTS idx_records_lookup ON records(endpointId, scopeKey, recordId)');
   await db.exec('CREATE INDEX IF NOT EXISTS idx_request_logs_endpoint_time ON request_logs(endpointId, timestamp DESC)');

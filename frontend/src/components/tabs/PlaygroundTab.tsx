@@ -10,15 +10,20 @@ interface Props {
   basePath: string;
   path: string;
   defaultMethod: string;
-  apiKey?: string | null;
+  /** O workspace exige chave de API: o painel não a conhece (o servidor guarda só o hash), quem testa informa. */
+  requiresApiKey: boolean;
+  apiKey: string;
+  onApiKeyChange: (key: string) => void;
   /** Chamado após cada requisição, para atualizar estatísticas e logs. */
   onRequestDone: () => void;
 }
 
 const BODY_METHODS = ['POST', 'PUT', 'PATCH'];
+const API_KEY_PLACEHOLDER = 'SUA_CHAVE_DE_API';
 const EDITOR_OPTIONS = { minimap: { enabled: false }, fontSize: 13 };
 
-export function PlaygroundTab({ basePath, path: mockPath, defaultMethod, apiKey, onRequestDone }: Props) {
+export function PlaygroundTab({ basePath, path: mockPath, defaultMethod, requiresApiKey, apiKey: typedApiKey, onApiKeyChange, onRequestDone }: Props) {
+  const apiKey = requiresApiKey ? typedApiKey.trim() : '';
   // Endereço em que o mock responde de verdade: o do workspace mais o caminho cadastrado.
   const path = mockPath ? `${basePath}${mockPath.startsWith('/') ? '' : '/'}${mockPath}` : '';
   const { notify } = useFeedback();
@@ -32,7 +37,7 @@ export function PlaygroundTab({ basePath, path: mockPath, defaultMethod, apiKey,
   const [language, setLanguage] = useState<SnippetLanguage>('delphi');
 
   const hasBody = BODY_METHODS.includes(method);
-  const snippet = generateSnippet(language, { url: `${window.location.origin}${path}`, method, body: hasBody ? body : '', apiKey });
+  const snippet = generateSnippet(language, { url: `${window.location.origin}${path}`, method, body: hasBody ? body : '', apiKey: requiresApiKey ? apiKey || API_KEY_PLACEHOLDER : null });
   const monacoLanguage = SNIPPET_LANGUAGES.find((l) => l.value === language)?.monaco ?? 'javascript';
 
   const send = async () => {
@@ -87,6 +92,24 @@ export function PlaygroundTab({ basePath, path: mockPath, defaultMethod, apiKey,
           {isSending ? 'Enviando...' : 'Disparar Request 🚀'}
         </button>
       </div>
+
+      {requiresApiKey && (
+        <div className="form-group">
+          <label className="field-hint" htmlFor="playground-api-key">
+            Chave de API do workspace (enviada em X-Api-Key). Por segurança ela não fica guardada no painel: cole a chave que você copiou ao gerá-la.
+          </label>
+          <input
+            id="playground-api-key"
+            type="password"
+            className="form-control font-mono"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="mf_wk_..."
+            value={typedApiKey}
+            onChange={(e) => onApiKeyChange(e.target.value)}
+          />
+        </div>
+      )}
 
       {hasBody && (
         <div className="form-group">
