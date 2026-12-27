@@ -11,6 +11,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { closeDb, getDb, usesPostgres } from '../db/database';
 import { markExistingRows } from '../db/contas';
+import { hashStoredApiKeys } from '../db/chaves';
 
 // Ordem das chaves estrangeiras: quem é referenciado entra primeiro.
 const TABLES = ['users', 'workspaces', 'workspace_members', 'endpoints', 'endpoint_versions', 'records', 'request_logs'];
@@ -80,6 +81,8 @@ async function main() {
       users: !sourceHas('users', 'emailVerified'),
       workspaces: !sourceHas('workspaces', 'rootPaths')
     });
+    // Arquivo de uma versão que guardava a chave de API em claro: no destino fica só o hash (a chave continua valendo).
+    await hashStoredApiKeys(tx);
     // Links de confirmação e de redefinição do destino apontavam para os usuários que acabaram de ser trocados.
     await tx.run('DELETE FROM auth_tokens');
   });

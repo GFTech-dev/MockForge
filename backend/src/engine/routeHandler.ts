@@ -2,7 +2,8 @@ import { FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../db/database';
 import { generateMockFromTemplate, parseUserSchema, TemplateTooLargeError } from './mockGenerator';
 import { findBestMatch, describeStatefulTarget } from './routeMatcher';
-import { randomUUID, timingSafeEqual } from 'crypto';
+import { randomUUID } from 'crypto';
+import { hashApiKey, sameHash } from '../db/chaves';
 import { isAllowedResponseHeader } from '../validation';
 import { WORKSPACE_PREFIX } from '../auth/accounts';
 import { allowMockRequest, pruneLogs, quotas, restrictedAccount, unrestrictedLogsPerEndpoint } from '../quotas';
@@ -15,12 +16,6 @@ function parseJsonObject(text: string | null | undefined): Record<string, any> {
   } catch {
     return {};
   }
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const ba = Buffer.from(a);
-  const bb = Buffer.from(b);
-  return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
 function providedApiKey(request: FastifyRequest): string | undefined {
@@ -73,11 +68,13 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
         'SELECT e.* FROM endpoints e JOIN workspaces w ON w.id = e.workspaceId WHERE w.rootPaths = 1 ORDER BY e.createdAt ASC, e.id ASC'
       );
 
-  // Se a requisição traz uma API key, workspaces com essa chave ganham o desempate em rotas iguais.
+  // Se a requisição traz uma API key, workspaces com essa chave ganham o desempate em rotas iguais. A busca é pelo
+  // hash (o banco não guarda a chave), numa coluna com índice.
   const apiKey = providedApiKey(request);
+  const apiKeyHash = apiKey ? hashApiKey(apiKey) : null;
   const preferred = new Set<string>();
-  if (apiKey) {
-    const owners = await db.all<{ id: string }>('SELECT id FROM workspaces WHERE apiKey = ?', [apiKey]);
+  if (apiKeyHash) {
+    const owners = await db.all<{ id: string }>('SELECT id FROM workspaces WHERE apiKeyHash = ?', [apiKeyHash]);
     owners.forEach((w) => preferred.add(w.id));
   }
 
@@ -96,8 +93,8 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
 
   // Workspace protegido por API key. Mock cujo workspace não existe mais (órfão) não é servido: sem o workspace
   // não há como conferir a chave de API que o protegia. O da conta desativada pelo administrador também não.
-  const workspace = await db.get<{ apiKey: string | null; ownerRole: string | null; ownerSelfSignup: number | null; ownerDisabledAt: string | null }>(
-    `SELECT w.apiKey as apiKey, u.role as ownerRole, u.selfSignup as ownerSelfSignup, u.disabledAt as ownerDisabledAt
+  const workspace = await db.get<{ apiKeyHash: string | null; ownerRole: string | null; ownerSelfSignup: number | null; ownerDisabledAt: string | null }>(
+    `SELECT w.apiKeyHash as apiKeyHash, u.role as ownerRole, u.selfSignup as ownerSelfSignup, u.disabledAt as ownerDisabledAt
      FROM workspaces w LEFT JOIN users u ON u.id = w.ownerId WHERE w.id = ?`,
     [endpoint.workspaceId]
   );
@@ -112,7 +109,7 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
       message: `Este workspace passou de ${limits.mockRequestsPerMinute} chamadas por minuto. Tente de novo em instantes.`
     });
   }
-  if (workspace.apiKey && !(apiKey && safeEqual(apiKey, workspace.apiKey))) {
+  if (workspace.apiKeyHash && !(apiKeyHash && sameHash(apiKeyHash, workspace.apiKeyHash))) {
     return reply.status(401).send({
       error: 'Unauthorized',
       message: 'Este endpoint pertence a um Workspace protegido. Uma chave de API válida é necessária (X-Api-Key ou Authorization: Bearer).'

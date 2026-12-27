@@ -12,7 +12,8 @@ import {
 } from '../engine/mockGenerator';
 import { forgetRoute } from '../engine/routeMatcher';
 import { loadEndpointWithAccess, requireWorkspaceAccess } from '../auth/access';
-import { createOwnWorkspace, deleteWorkspaceData, workspacesOf, workspaceView } from '../auth/accounts';
+import { createOwnWorkspace, deleteWorkspaceData, WORKSPACE_COLUMNS, workspacesOf, workspaceView } from '../auth/accounts';
+import { newApiKey } from '../db/chaves';
 import { accountRestricted, publicMode, quotas, workspaceLimited } from '../quotas';
 import { passwordClosed } from '../auth/sso';
 import { issueSession, SESSION_COOKIE, SESSION_MAX_AGE_SECONDS } from '../auth/session';
@@ -308,7 +309,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     ]);
     await db.run('INSERT INTO workspace_members (id, workspaceId, userId, role) VALUES (?, ?, ?, ?)', [randomUUID(), wsId, request.user.id, 'owner']);
 
-    return reply.status(201).send(workspaceView((await db.get('SELECT * FROM workspaces WHERE id = ?', [wsId]))!));
+    return reply.status(201).send(workspaceView((await db.get(`SELECT ${WORKSPACE_COLUMNS} FROM workspaces w WHERE w.id = ?`, [wsId]))!));
   });
 
   fastify.delete('/_admin/workspaces/:id', auth, async (request, reply) => {
@@ -344,12 +345,14 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const db = await getDb();
 
     if (body.action === 'revoke') {
-      await db.run('UPDATE workspaces SET apiKey = NULL WHERE id = ?', [id]);
-      return reply.send({ success: true, apiKey: null });
+      await db.run('UPDATE workspaces SET apiKey = NULL, apiKeyHash = NULL, apiKeyPrefix = NULL WHERE id = ?', [id]);
+      return reply.send({ success: true, apiKey: null, apiKeyPrefix: null });
     }
-    const newApiKey = 'mf_wk_' + randomBytes(24).toString('hex');
-    await db.run('UPDATE workspaces SET apiKey = ? WHERE id = ?', [newApiKey, id]);
-    return reply.send({ success: true, apiKey: newApiKey });
+    // O banco guarda só o hash: a chave inteira existe apenas nesta resposta, e não há como relê-la depois.
+    const created = newApiKey();
+    await db.run('UPDATE workspaces SET apiKey = NULL, apiKeyHash = ?, apiKeyPrefix = ? WHERE id = ?', [created.hash, created.prefix, id]);
+    reply.header('Cache-Control', 'no-store');
+    return reply.send({ success: true, apiKey: created.key, apiKeyPrefix: created.prefix });
   });
 
   // ---------- 4. Endpoints ----------

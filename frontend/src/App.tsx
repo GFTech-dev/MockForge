@@ -66,6 +66,8 @@ type Session = ReturnType<typeof useSession>;
 function Dashboard({ session }: { session: Session }) {
   const { user, workspaces, activeWorkspace, setActiveWorkspace } = session;
   const workspaceId = activeWorkspace?.id;
+  // Chave de API digitada no Playground, por workspace. Só na memória: o servidor não a devolve e o painel não a guarda.
+  const [playgroundKeys, setPlaygroundKeys] = useState<Record<string, string>>({});
   const { notify, confirm } = useFeedback();
 
   const { endpoints, loaded: endpointsLoaded, refresh: refreshEndpoints } = useEndpoints(workspaceId);
@@ -306,7 +308,9 @@ function Dashboard({ session }: { session: Session }) {
                     basePath={activeWorkspace?.mockBasePath ?? ''}
                     path={editor.form.path ?? ''}
                     defaultMethod={editor.form.method ?? 'GET'}
-                    apiKey={activeWorkspace?.apiKey}
+                    requiresApiKey={Boolean(activeWorkspace?.hasApiKey)}
+                    apiKey={workspaceId ? playgroundKeys[workspaceId] ?? '' : ''}
+                    onApiKeyChange={(key) => workspaceId && setPlaygroundKeys((keys) => ({ ...keys, [workspaceId]: key }))}
                     onRequestDone={refreshStats}
                   />
                 )}
