@@ -107,3 +107,55 @@ describe('chave de API do workspace', () => {
     }
   });
 });
+
+describe('consultas do motor a cada requisição de mock', () => {
+  it('a escolha da rota lê só as colunas do casamento; os campos grandes vêm só do mock que responde', async () => {
+    const grande = { texto: 'x'.repeat(5000) };
+    const ws = (await painel('POST', '/_admin/workspaces', { name: 'Consultas' })).json().id;
+    await createEndpoint(app, cookie, { name: 'Grande', path: '/api/consultas/grande', mode: 'static', staticResponse: grande, schema: grande, responseHeaders: { 'X-Mock': 'sim' }, workspaceId: ws });
+    await createEndpoint(app, cookie, { name: 'Dinâmico', path: '/api/consultas/dinamico', schema: { nome: 'fullName' }, workspaceId: ws });
+
+    const db = await getDb();
+    const lidas: Array<{ sql: string; linhas: any[] }> = [];
+    const original = { all: db.all, get: db.get };
+    (db as any).all = async (sql: string, params?: unknown[]) => {
+      const linhas = await original.all.call(db, sql, params);
+      lidas.push({ sql, linhas });
+      return linhas as any;
+    };
+    (db as any).get = async (sql: string, params?: unknown[]) => {
+      const linha = await original.get.call(db, sql, params);
+      lidas.push({ sql, linhas: linha ? [linha] : [] });
+      return linha as any;
+    };
+    let res;
+    try {
+      res = await mock('/api/consultas/grande');
+    } finally {
+      Object.assign(db, original);
+    }
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(res.json(), grande);
+    assert.equal(res.headers['x-mock'], 'sim');
+
+    const deEndpoints = lidas.filter((l) => /FROM endpoints/i.test(l.sql) && !/COUNT\(/i.test(l.sql));
+    assert.equal(deEndpoints.length, 2, 'uma consulta para escolher a rota e uma para o mock escolhido');
+    for (const { sql } of lidas) assert.ok(!/SELECT\s+(\w+\.)?\*/i.test(sql), `consulta com SELECT *: ${sql}`);
+
+    const [candidatos, escolhido] = deEndpoints;
+    assert.ok(candidatos.linhas.length > 2, 'os mocks de todos os workspaces da raiz concorrem');
+    for (const linha of candidatos.linhas) {
+      assert.deepEqual(Object.keys(linha).sort(), ['id', 'method', 'mode', 'path', 'workspaceId']);
+    }
+    assert.equal(escolhido.linhas.length, 1);
+    assert.deepEqual(Object.keys(escolhido.linhas[0]).sort(), [
+      'apiKeyHash', 'delayMs', 'errorRate', 'fieldOverrides', 'id', 'mode', 'ownerDisabledAt', 'ownerRole', 'ownerSelfSignup',
+      'responseHeaders', 'schema', 'staticResponse', 'statusCode', 'workspaceId'
+    ]);
+
+    // Os outros modos continuam respondendo com o que foi cadastrado.
+    const dinamico = await mock('/api/consultas/dinamico');
+    assert.equal(dinamico.statusCode, 200);
+    assert.equal(typeof dinamico.json().nome, 'string');
+  });
+});

@@ -1,7 +1,7 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../db/database';
 import { generateMockFromTemplate, parseUserSchema, TemplateTooLargeError } from './mockGenerator';
-import { findBestMatch, describeStatefulTarget } from './routeMatcher';
+import { findBestMatch, describeStatefulTarget, type MatchableEndpoint } from './routeMatcher';
 import { randomUUID } from 'crypto';
 import { hashApiKey, sameHash } from '../db/chaves';
 import { isAllowedResponseHeader } from '../validation';
@@ -17,6 +17,35 @@ function parseJsonObject(text: string | null | undefined): Record<string, any> {
     return {};
   }
 }
+
+/** O que o casamento de rotas usa de cada mock concorrente (consulta com a tabela como `e`). */
+const ROUTE_COLUMNS = 'e.id as id, e.path as path, e.method as method, e.mode as mode, e.workspaceId as workspaceId';
+
+/** O mock que vai responder, com o que a resposta usa, mais a chave (hash) do workspace e a situação do dono. */
+interface ServedEndpoint {
+  id: string;
+  workspaceId: string;
+  mode: string;
+  statusCode: number;
+  delayMs: number;
+  errorRate: number;
+  schema: string;
+  staticResponse: string | null;
+  fieldOverrides: string | null;
+  responseHeaders: string | null;
+  apiKeyHash: string | null;
+  ownerRole: string | null;
+  ownerSelfSignup: number | null;
+  ownerDisabledAt: string | null;
+}
+
+const SERVED_ENDPOINT_SQL = `
+  SELECT e.id as id, e.workspaceId as workspaceId, e.mode as mode, e.statusCode as statusCode, e.delayMs as delayMs,
+         e.errorRate as errorRate, e.schema as schema, e.staticResponse as staticResponse,
+         e.fieldOverrides as fieldOverrides, e.responseHeaders as responseHeaders,
+         w.apiKeyHash as apiKeyHash, u.role as ownerRole, u.selfSignup as ownerSelfSignup, u.disabledAt as ownerDisabledAt
+  FROM endpoints e JOIN workspaces w ON w.id = e.workspaceId LEFT JOIN users u ON u.id = w.ownerId
+  WHERE e.id = ?`;
 
 function providedApiKey(request: FastifyRequest): string | undefined {
   const header = request.headers['x-api-key'];
@@ -61,11 +90,16 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
     }
   }
 
+  // Para escolher a rota bastam estas colunas: o modelo, a resposta fixa e os cabeçalhos (os campos grandes) são
+  // lidos depois, só do mock que vai responder. Antes vinham de todos os mocks concorrentes, a cada requisição.
   // Ordem fixa: no empate de pontuação vence sempre o mock mais antigo (antes dependia da ordem do banco).
-  const allEndpoints = scopedWorkspace
-    ? await db.all('SELECT * FROM endpoints WHERE workspaceId = ? ORDER BY createdAt ASC, id ASC', [scopedWorkspace])
-    : await db.all(
-        'SELECT e.* FROM endpoints e JOIN workspaces w ON w.id = e.workspaceId WHERE w.rootPaths = 1 ORDER BY e.createdAt ASC, e.id ASC'
+  const candidates = scopedWorkspace
+    ? await db.all<MatchableEndpoint>(
+        `SELECT ${ROUTE_COLUMNS} FROM endpoints e WHERE e.workspaceId = ? ORDER BY e.createdAt ASC, e.id ASC`,
+        [scopedWorkspace]
+      )
+    : await db.all<MatchableEndpoint>(
+        `SELECT ${ROUTE_COLUMNS} FROM endpoints e JOIN workspaces w ON w.id = e.workspaceId WHERE w.rootPaths = 1 ORDER BY e.createdAt ASC, e.id ASC`
       );
 
   // Se a requisição traz uma API key, workspaces com essa chave ganham o desempate em rotas iguais. A busca é pelo
@@ -86,19 +120,15 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
       method: reqMethod
     });
 
-  const match = findBestMatch(allEndpoints, reqMethod, routePath, url.searchParams, preferred);
+  const match = findBestMatch(candidates, reqMethod, routePath, url.searchParams, preferred);
   if (!match) return notFound();
 
-  const endpoint = match.endpoint;
-
+  // O mock escolhido, com o que a resposta usa, e o workspace dele, numa consulta só (pela chave primária).
   // Workspace protegido por API key. Mock cujo workspace não existe mais (órfão) não é servido: sem o workspace
   // não há como conferir a chave de API que o protegia. O da conta desativada pelo administrador também não.
-  const workspace = await db.get<{ apiKeyHash: string | null; ownerRole: string | null; ownerSelfSignup: number | null; ownerDisabledAt: string | null }>(
-    `SELECT w.apiKeyHash as apiKeyHash, u.role as ownerRole, u.selfSignup as ownerSelfSignup, u.disabledAt as ownerDisabledAt
-     FROM workspaces w LEFT JOIN users u ON u.id = w.ownerId WHERE w.id = ?`,
-    [endpoint.workspaceId]
-  );
-  if (!workspace || workspace.ownerDisabledAt) return notFound();
+  const endpoint = await db.get<ServedEndpoint>(SERVED_ENDPOINT_SQL, [match.endpoint.id]);
+  if (!endpoint || endpoint.ownerDisabledAt) return notFound();
+  const workspace = endpoint;
 
   // Os workspaces das contas públicas têm cotas (veja quotas.ts); os do administrador, não (só o teto de logs).
   const limits = restrictedAccount({ role: workspace.ownerRole, selfSignup: workspace.ownerSelfSignup }) ? quotas() : null;
@@ -186,7 +216,7 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
   // ---------- MODO STATEFUL ----------
   // Os registros ficam separados por "escopo": os parâmetros do caminho que não são o id do item.
   // Ex.: /usuarios/:userId/pedidos → pedidos do usuário 1 e do usuário 2 não se misturam.
-  const { resourceId, scope } = describeStatefulTarget(endpoint, match);
+  const { resourceId, scope } = describeStatefulTarget(match.endpoint, match);
   const scopeKey = scopeKeyOf(scope);
   const itemTemplate = Array.isArray(schemaObj) ? schemaObj[0] : schemaObj;
   const body = request.body;
