@@ -42,7 +42,7 @@ const RESET_OFF = 'A redefinição de senha por e-mail está desligada nesta ins
 const MAIL_CAP = 'O limite de envio de e-mails desta hora foi atingido. Tente de novo mais tarde.';
 const BAD_CONFIRM_LINK = 'Link inválido ou vencido. Peça o cadastro de novo.';
 const CONFIRM_FAILED = 'Não foi possível criar a conta agora. Tente de novo em instantes: o link continua valendo.';
-const BAD_RESET_LINK ='Link inválido ou vencido. Peça a redefinição de novo.';
+const BAD_RESET_LINK = 'Link inválido ou vencido. Peça a redefinição de novo.';
 
 export async function accountRoutes(fastify: FastifyInstance) {
   const auth = { preHandler: [fastify.authenticate] };
