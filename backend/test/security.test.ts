@@ -284,3 +284,30 @@ describe('chave de cliente e IP compartilhado (revisão M-1, F-2)', () => {
     }
   });
 });
+
+describe('senha mínima: 8 caracteres em todos os caminhos do painel, como no cadastro', () => {
+  const CURTA = '1234567';
+
+  it('usuário criado pelo administrador', async () => {
+    const payload = { name: 'Curta', email: 'curta@exemplo.com', password: CURTA };
+    const res = await app.inject({ method: 'POST', url: '/_admin/users', headers: { cookie: adminCookie }, payload });
+    assert.equal(res.statusCode, 400);
+    assert.match(res.body, /8 caracteres/);
+    await criarUsuario('Curta', 'curta@exemplo.com', '12345678');
+  });
+
+  it('troca da própria senha e senha redefinida pelo administrador', async () => {
+    const id = await criarUsuario('Mínima', 'minima@exemplo.com', 'senha-minima-1');
+    const cookie = await login(app, 'minima@exemplo.com', 'senha-minima-1');
+    const troca = await app.inject({
+      method: 'POST', url: '/_admin/auth/change-password', headers: { cookie }, payload: { currentPassword: 'senha-minima-1', newPassword: CURTA }
+    });
+    assert.equal(troca.statusCode, 400);
+    const redefinida = await app.inject({
+      method: 'PUT', url: `/_admin/users/${id}/password`, headers: { cookie: adminCookie }, payload: { newPassword: CURTA }
+    });
+    assert.equal(redefinida.statusCode, 400);
+    // A senha continua a mesma.
+    await login(app, 'minima@exemplo.com', 'senha-minima-1');
+  });
+});
