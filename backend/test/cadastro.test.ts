@@ -102,6 +102,50 @@ test('cadastro: falha ao criar a conta não gasta o link (consumo e criação na
   await login(app, email, 'senha-da-falha-1');
 });
 
+test('conferência do link: diz se vale sem gastá-lo, não revela o e-mail e tem limite por cliente', async () => {
+  const check = async (kind: string, token: string, ip?: string) => post('/_admin/auth/link/check', { kind, token }, { ip });
+  const email = 'nina@exemplo.com';
+  await post('/_admin/auth/signup', { email });
+  const token = await tokenDoEmail(email, 'confirmar');
+
+  // Vale, quantas vezes perguntar, e a resposta é só isso.
+  for (let i = 0; i < 2; i++) {
+    const res = await check('confirm', token);
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json(), { valid: true });
+  }
+  // Tipo trocado, token inventado e token malformado não valem.
+  assert.deepEqual((await check('reset', token)).json(), { valid: false });
+  assert.deepEqual((await check('confirm', 'x'.repeat(43))).json(), { valid: false });
+  assert.equal((await check('confirm', 'curto')).statusCode, 400);
+  assert.equal((await check('outro', token)).statusCode, 400);
+
+  // Depois de conferido, o link ainda cria a conta; usado, deixa de valer.
+  assert.equal((await post('/_admin/auth/confirm', { token, name: 'Nina', password: 'senha-da-nina-1' })).statusCode, 201);
+  assert.deepEqual((await check('confirm', token)).json(), { valid: false });
+
+  // Redefinição: vale enquanto não vence nem é usado.
+  await passarUmMinuto(email);
+  await post('/_admin/auth/forgot-password', { email });
+  const reset = await tokenDoEmail(email, 'redefinir');
+  assert.deepEqual((await check('reset', reset)).json(), { valid: true });
+  const db = await getDb();
+  await db.run('UPDATE auth_tokens SET expiresAt = ? WHERE tokenHash = ?', [new Date(Date.now() - 1000).toISOString(), hashToken(reset)]);
+  assert.deepEqual((await check('reset', reset)).json(), { valid: false });
+
+  // Link de cadastro cujo e-mail ganhou conta por outro caminho (SSO): a confirmação recusaria, a conferência avisa.
+  await post('/_admin/auth/signup', { email: 'olga@exemplo.com' });
+  const pendente = await tokenDoEmail('olga@exemplo.com', 'confirmar');
+  await entrarPeloSso(app, { sub: 'sub-olga', email: 'olga@exemplo.com' });
+  assert.deepEqual((await check('confirm', pendente)).json(), { valid: false });
+
+  // Mesmo limite das rotas de conta que recebem o link (20 por hora por cliente).
+  const ip = '203.0.113.77';
+  const codigos: number[] = [];
+  for (let i = 0; i < 22; i++) codigos.push((await check('confirm', 'y'.repeat(43), ip)).statusCode);
+  assert.deepEqual(codigos, [...Array(20).fill(200), 429, 429]);
+});
+
 test('cadastro: a resposta não revela se o e-mail já tem conta, e nenhum e-mail sai para quem já tem', async () => {
   await cadastrar(app, 'existe@exemplo.com', 'senha-existente-1');
   await passarUmMinuto('existe@exemplo.com');

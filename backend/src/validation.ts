@@ -47,6 +47,7 @@ const publicPassword = z.string().min(8, 'A senha deve ter no mínimo 8 caracter
 const linkToken = z.string().min(20, 'Link inválido.').max(200, 'Link inválido.');
 
 export const signupBody = z.object({ email });
+export const checkLinkBody = z.object({ kind: z.enum(['confirm', 'reset']), token: linkToken });
 export const confirmSignupBody = z.object({ token: linkToken, name, password: publicPassword });
 export const forgotPasswordBody = z.object({ email });
 export const resetWithTokenBody = z.object({ token: linkToken, newPassword: publicPassword });

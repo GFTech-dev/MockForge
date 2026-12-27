@@ -2,14 +2,14 @@ import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { getDb } from '../db/database';
 import { passwordClosed, ssoConfig } from '../auth/sso';
-import { consumeToken, createAccount, issueToken } from '../auth/accounts';
+import { consumeToken, createAccount, issueToken, peekToken } from '../auth/accounts';
 import { confirmationEmail, resetEmail } from '../auth/emails';
 import { clearFailures } from '../auth/loginThrottle';
 import { dispatchEmail, emailCapReached, mailConfigured, reserveEmail } from '../mail';
 import { publicBaseUrl } from '../publicUrl';
 import { publicMode } from '../quotas';
 import { perClientMax } from '../rateLimit';
-import { confirmSignupBody, forgotPasswordBody, parseOr400, resetWithTokenBody, signupBody, unlinkSsoBody } from '../validation';
+import { checkLinkBody, confirmSignupBody, forgotPasswordBody, parseOr400, resetWithTokenBody, signupBody, unlinkSsoBody } from '../validation';
 
 /**
  * O que a instância oferece a quem ainda não entrou.
@@ -69,6 +69,29 @@ export async function accountRoutes(fastify: FastifyInstance) {
       dispatchEmail(confirmationEmail(body.email, publicBaseUrl()!, token), mailFailed);
     }
     return reply.status(202).send({ success: true, message: SIGNUP_SENT });
+  });
+
+  // Conferência do link do e-mail, sem gastá-lo: o painel chama ao abrir a tela, para só mostrar o formulário de um
+  // link que ainda vale. A resposta é só válido ou não (nem o e-mail do link sai daqui). POST: o token vai no corpo,
+  // fora da URL e do log.
+  fastify.post('/_admin/auth/link/check', perHour(20), async (request, reply) => {
+    const body = parseOr400(checkLinkBody, request.body, reply);
+    if (!body) return;
+    const features = accountFeatures();
+    if (!(body.kind === 'confirm' ? features.signup : features.passwordReset)) return reply.send({ valid: false });
+    const db = await getDb();
+    const row = await peekToken(db, body.kind, body.token);
+    if (!row) return reply.send({ valid: false });
+    if (body.kind === 'confirm') {
+      // O e-mail ganhou conta depois do pedido: a confirmação recusaria este link.
+      const taken = await db.get('SELECT id FROM users WHERE lower(email) = ?', [row.email]);
+      return reply.send({ valid: !taken });
+    }
+    const user = await db.get(
+      'SELECT id FROM users WHERE id = ? AND lower(email) = ? AND disabledAt IS NULL',
+      [row.userId, row.email.toLowerCase()]
+    );
+    return reply.send({ valid: Boolean(user) });
   });
 
   // Confirmação: quem abriu o link do e-mail escolhe o nome e a senha, e só então a conta passa a existir.
