@@ -413,11 +413,11 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                     </div>
                     <div className="form-group">
                       <label>Nova Senha</label>
-                      <input id="new-password" name="newPassword" className="form-control" type="password" autoComplete="new-password" placeholder="Nova senha (min. 6 caracteres)" required minLength={6} value={newPassword} onChange={e => setNewPassword(e.target.value)} />
+                      <input id="new-password" name="newPassword" className="form-control" type="password" autoComplete="new-password" placeholder="Nova senha (mín. 8 caracteres)" required minLength={8} value={newPassword} onChange={e => setNewPassword(e.target.value)} />
                     </div>
                     <div className="form-group">
                       <label>Confirmar Nova Senha</label>
-                      <input id="confirm-password" name="confirmPassword" className="form-control" type="password" autoComplete="new-password" placeholder="Repita a nova senha" required minLength={6} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} />
+                      <input id="confirm-password" name="confirmPassword" className="form-control" type="password" autoComplete="new-password" placeholder="Repita a nova senha" required minLength={8} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} />
                       {confirmPassword && newPassword !== confirmPassword && (
                         <span style={{ fontSize: '0.75rem', color: 'var(--method-delete)' }}>As senhas não conferem.</span>
                       )}
@@ -617,7 +617,7 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                       </div>
                       <div className="form-group">
                         <label>Senha Temporária</label>
-                        <input id="new-user-password" name="newUserPassword" className="form-control" type="password" placeholder="Mínimo 6 caracteres" required value={newUserPassword} onChange={e => setNewUserPassword(e.target.value)} />
+                        <input id="new-user-password" name="newUserPassword" className="form-control" type="password" placeholder="Mínimo 8 caracteres" required minLength={8} value={newUserPassword} onChange={e => setNewUserPassword(e.target.value)} />
                       </div>
                       <div className="form-group">
                         <label>Nível de Acesso</label>

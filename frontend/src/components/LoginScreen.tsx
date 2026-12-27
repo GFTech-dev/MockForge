@@ -1,5 +1,6 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Layers, Server } from 'lucide-react';
+import { hashParams, LINK_PARAMS, linkToken } from '../lib/landing';
 
 /** Tela de carregamento enquanto o painel verifica se já existe uma sessão. */
 export function LoadingScreen() {
@@ -30,14 +31,19 @@ interface AuthConfig {
 
 type View = 'login' | 'signup' | 'forgot' | 'confirm' | 'reset';
 
-const ENTRY_PARAMS = ['sso_erro', 'confirmar', 'redefinir'];
+/** O link do e-mail, conferido com o servidor ao abrir a tela (sem gastá-lo): só o link que vale mostra o formulário. */
+type LinkState = 'checking' | 'valid' | 'invalid' | 'unknown';
 
-/** Parâmetros da barra de endereço que abrem a tela certa: volta do SSO e links dos e-mails. */
+const ENTRY_PARAMS = ['sso_erro', ...LINK_PARAMS];
+
+/**
+ * Parâmetros da barra de endereço que abrem a tela certa: volta do SSO (query string) e links dos e-mails (fragmento;
+ * os links antigos, na query string).
+ */
 function readParams(): { view: View; token: string; error: string } {
-  const params = new URLSearchParams(window.location.search);
-  const motivo = params.get('sso_erro');
-  const confirmar = params.get('confirmar');
-  const redefinir = params.get('redefinir');
+  const motivo = new URLSearchParams(window.location.search).get('sso_erro');
+  const confirmar = linkToken('confirmar');
+  const redefinir = linkToken('redefinir');
   return {
     view: confirmar ? 'confirm' : redefinir ? 'reset' : 'login',
     token: confirmar ?? redefinir ?? '',
@@ -48,13 +54,18 @@ function readParams(): { view: View; token: string; error: string } {
 /** Depois de lidos, saem da barra de endereço: o token do link não fica à vista nem no histórico. */
 function clearParams() {
   const params = new URLSearchParams(window.location.search);
-  if (!ENTRY_PARAMS.some((key) => params.has(key))) return;
+  const inHash = LINK_PARAMS.some((key) => hashParams().has(key));
+  if (!inHash && !ENTRY_PARAMS.some((key) => params.has(key))) return;
   ENTRY_PARAMS.forEach((key) => params.delete(key));
   const rest = params.toString();
-  window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : '') + window.location.hash);
+  // O fragmento que era o link do e-mail sai inteiro; uma âncora comum (#entrar) fica.
+  window.history.replaceState(null, '', window.location.pathname + (rest ? `?${rest}` : '') + (inHash ? '' : window.location.hash));
 }
 
-async function postJson(url: string, body: unknown): Promise<{ ok: boolean; data: { error?: string; message?: string; email?: string } }> {
+async function postJson(
+  url: string,
+  body: unknown
+): Promise<{ ok: boolean; status: number; data: { error?: string; message?: string; email?: string; valid?: boolean } }> {
   const res = await fetch(url, {
     method: 'POST',
     credentials: 'same-origin',
@@ -62,7 +73,7 @@ async function postJson(url: string, body: unknown): Promise<{ ok: boolean; data
     body: JSON.stringify(body)
   });
   const data = await res.json().catch(() => ({}));
-  return { ok: res.ok, data };
+  return { ok: res.ok, status: res.status, data };
 }
 
 interface FieldProps {
@@ -111,14 +122,28 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
   const [busy, setBusy] = useState(false);
   const [config, setConfig] = useState<AuthConfig>({ sso: { enabled: false, only: false }, signup: false, passwordReset: false });
   const { sso } = config;
+  const [link, setLink] = useState<LinkState>('checking');
+
+  const checkLink = useCallback(async () => {
+    if (initial.view !== 'confirm' && initial.view !== 'reset') return;
+    setLink('checking');
+    try {
+      const { ok, status, data } = await postJson('/_admin/auth/link/check', { kind: initial.view, token: initial.token });
+      // 400: o token nem tem formato de link. Outras falhas (limite de requisições, servidor fora) não dizem nada do link.
+      setLink(ok ? (data.valid ? 'valid' : 'invalid') : status === 400 ? 'invalid' : 'unknown');
+    } catch {
+      setLink('unknown');
+    }
+  }, [initial]);
 
   useEffect(() => {
     clearParams();
+    void checkLink();
     fetch('/_admin/auth/config', { credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : null))
       .then((c) => c && setConfig(c))
       .catch(() => undefined); // sem resposta: fica só a senha
-  }, []);
+  }, [checkLink]);
 
   const go = (next: View) => {
     setView(next);
@@ -232,10 +257,50 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
         {backToLogin}
       </form>
     );
+  } else if ((view === 'confirm' || view === 'reset') && link !== 'valid') {
+    const isConfirm = view === 'confirm';
+    const canAskAgain = isConfirm ? config.signup : config.passwordReset;
+    if (link === 'checking') {
+      content = (
+        <div className="login-form">
+          <p className="login-hint" role="status">
+            Conferindo o link...
+          </p>
+        </div>
+      );
+    } else if (link === 'invalid') {
+      content = (
+        <div className="login-form">
+          <div className="login-error" role="alert">
+            {isConfirm
+              ? 'Este link de cadastro é inválido, já foi usado ou venceu.'
+              : 'Este link de redefinição de senha é inválido, já foi usado ou venceu.'}
+          </div>
+          {canAskAgain && (
+            <button type="button" className="login-submit" onClick={() => go(isConfirm ? 'signup' : 'forgot')}>
+              {isConfirm ? 'Pedir outro link de cadastro' : 'Pedir outro link de redefinição'}
+            </button>
+          )}
+          {backToLogin}
+        </div>
+      );
+    } else {
+      content = (
+        <div className="login-form">
+          <div className="login-error" role="alert">
+            Não foi possível conferir o link agora. Tente de novo em instantes.
+          </div>
+          <button type="button" className="login-submit" onClick={() => void checkLink()}>
+            Tentar de novo
+          </button>
+          {backToLogin}
+        </div>
+      );
+    }
   } else if (view === 'confirm') {
     content = (
       <form onSubmit={handleConfirm} className="login-form">
-        <p className="login-hint">E-mail confirmado pelo link. Escolha o seu nome e a sua senha para criar a conta.</p>
+        <p className="login-hint">Link conferido. Escolha o seu nome e a sua senha para criar a conta.</p>
         {messages}
         <Field id="login-name" label="Nome" type="text" value={name} onChange={setName} autoComplete="name" placeholder="Como você quer aparecer" />
         {newPasswordFields}
@@ -248,7 +313,7 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
   } else if (view === 'reset') {
     content = (
       <form onSubmit={handleReset} className="login-form">
-        <p className="login-hint">Escolha a senha nova da sua conta.</p>
+        <p className="login-hint">Link conferido. Escolha a senha nova da sua conta.</p>
         {messages}
         {newPasswordFields}
         <button type="submit" disabled={busy} aria-busy={busy} className="login-submit">

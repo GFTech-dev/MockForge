@@ -58,6 +58,12 @@ export function quotas(): Quotas {
   };
 }
 
+/**
+ * Logs guardados por mock nos workspaces sem cota (os do administrador e os das contas criadas por ele). Sem um teto
+ * a tabela request_logs cresce para sempre; este é folgado, e 0 desliga a poda desses workspaces.
+ */
+export const unrestrictedLogsPerEndpoint = () => int('LOGS_PER_ENDPOINT', 10_000);
+
 /** Teto de e-mails enviados por hora pela instância inteira (a caixa de envio é compartilhada). */
 export const emailMaxPerHour = () => int('EMAIL_MAX_PER_HOUR', 60);
 

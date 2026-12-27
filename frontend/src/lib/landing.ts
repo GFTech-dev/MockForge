@@ -12,11 +12,24 @@ export function landingEnabled(): boolean {
 /** Âncora do botão "Entrar" da landing: troca a landing pelo login (o Voltar do navegador traz a landing de volta). */
 export const LOGIN_HASH = '#entrar';
 
+/** Parâmetros dos links dos e-mails de cadastro e de redefinição de senha. */
+export const LINK_PARAMS = ['confirmar', 'redefinir'] as const;
+
+/** O fragmento lido como parâmetros (#confirmar=...). Uma âncora comum (#entrar) vira um nome sem valor. */
+export const hashParams = () => new URLSearchParams(window.location.hash.replace(/^#/, ''));
+
+/**
+ * Token de um link de e-mail. Os links levam o token no fragmento (/#confirmar=...), que o navegador não manda ao
+ * servidor; os e-mails enviados antes disso traziam na query string (/?confirmar=...), e continuam abrindo.
+ */
+export function linkToken(key: (typeof LINK_PARAMS)[number]): string | null {
+  return hashParams().get(key) || new URLSearchParams(window.location.search).get(key) || null;
+}
+
 function wantsLanding(): boolean {
   if (!landingEnabled()) return false;
-  // Volta do SSO com erro (/?sso_erro=...) e links dos e-mails (/?confirmar=..., /?redefinir=...): quem trata é o login.
-  const params = new URLSearchParams(window.location.search);
-  if (['sso_erro', 'confirmar', 'redefinir'].some((key) => params.has(key))) return false;
+  // Volta do SSO com erro (/?sso_erro=...) e links dos e-mails (/#confirmar=..., /#redefinir=...): quem trata é o login.
+  if (new URLSearchParams(window.location.search).has('sso_erro') || LINK_PARAMS.some((key) => linkToken(key))) return false;
   return window.location.hash !== LOGIN_HASH;
 }
 

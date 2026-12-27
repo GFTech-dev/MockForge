@@ -107,6 +107,18 @@ export interface TokenRow {
 }
 
 /**
+ * Confere o link sem gastá-lo (a tela do painel pergunta antes de mostrar o formulário): devolve a linha quando o
+ * token existe, é do tipo pedido, não venceu e ainda não foi usado; null nos outros casos.
+ */
+export async function peekToken(db: Db, kind: TokenKind, token: string, now = Date.now()): Promise<TokenRow | null> {
+  const row = await db.get<TokenRow>(
+    'SELECT * FROM auth_tokens WHERE tokenHash = ? AND kind = ? AND usedAt IS NULL AND expiresAt > ?',
+    [hashToken(token), kind, new Date(now).toISOString()]
+  );
+  return row ?? null;
+}
+
+/**
  * Consome o link: marca como usado numa instrução só (duas requisições com o mesmo token: só uma passa) e devolve a
  * linha; null quando o token não existe, é de outro tipo, venceu ou já foi usado.
  */

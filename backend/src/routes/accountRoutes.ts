@@ -2,14 +2,14 @@ import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { getDb } from '../db/database';
 import { passwordClosed, ssoConfig } from '../auth/sso';
-import { consumeToken, createAccount, issueToken } from '../auth/accounts';
+import { consumeToken, createAccount, issueToken, peekToken } from '../auth/accounts';
 import { confirmationEmail, resetEmail } from '../auth/emails';
 import { clearFailures } from '../auth/loginThrottle';
 import { dispatchEmail, emailCapReached, mailConfigured, reserveEmail } from '../mail';
 import { publicBaseUrl } from '../publicUrl';
 import { publicMode } from '../quotas';
 import { perClientMax } from '../rateLimit';
-import { confirmSignupBody, forgotPasswordBody, parseOr400, resetWithTokenBody, signupBody, unlinkSsoBody } from '../validation';
+import { checkLinkBody, confirmSignupBody, forgotPasswordBody, parseOr400, resetWithTokenBody, signupBody, unlinkSsoBody } from '../validation';
 
 /**
  * O que a instância oferece a quem ainda não entrou.
@@ -41,6 +41,7 @@ const SIGNUP_OFF = 'O cadastro por e-mail e senha está desligado nesta instânc
 const RESET_OFF = 'A redefinição de senha por e-mail está desligada nesta instância.';
 const MAIL_CAP = 'O limite de envio de e-mails desta hora foi atingido. Tente de novo mais tarde.';
 const BAD_CONFIRM_LINK = 'Link inválido ou vencido. Peça o cadastro de novo.';
+const CONFIRM_FAILED = 'Não foi possível criar a conta agora. Tente de novo em instantes: o link continua valendo.';
 const BAD_RESET_LINK = 'Link inválido ou vencido. Peça a redefinição de novo.';
 
 export async function accountRoutes(fastify: FastifyInstance) {
@@ -70,6 +71,29 @@ export async function accountRoutes(fastify: FastifyInstance) {
     return reply.status(202).send({ success: true, message: SIGNUP_SENT });
   });
 
+  // Conferência do link do e-mail, sem gastá-lo: o painel chama ao abrir a tela, para só mostrar o formulário de um
+  // link que ainda vale. A resposta é só válido ou não (nem o e-mail do link sai daqui). POST: o token vai no corpo,
+  // fora da URL e do log.
+  fastify.post('/_admin/auth/link/check', perHour(20), async (request, reply) => {
+    const body = parseOr400(checkLinkBody, request.body, reply);
+    if (!body) return;
+    const features = accountFeatures();
+    if (!(body.kind === 'confirm' ? features.signup : features.passwordReset)) return reply.send({ valid: false });
+    const db = await getDb();
+    const row = await peekToken(db, body.kind, body.token);
+    if (!row) return reply.send({ valid: false });
+    if (body.kind === 'confirm') {
+      // O e-mail ganhou conta depois do pedido: a confirmação recusaria este link.
+      const taken = await db.get('SELECT id FROM users WHERE lower(email) = ?', [row.email]);
+      return reply.send({ valid: !taken });
+    }
+    const user = await db.get(
+      'SELECT id FROM users WHERE id = ? AND lower(email) = ? AND disabledAt IS NULL',
+      [row.userId, row.email.toLowerCase()]
+    );
+    return reply.send({ valid: Boolean(user) });
+  });
+
   // Confirmação: quem abriu o link do e-mail escolhe o nome e a senha, e só então a conta passa a existir.
   fastify.post('/_admin/auth/confirm', perHour(20), async (request, reply) => {
     if (!accountFeatures().signup) return reply.status(403).send({ error: SIGNUP_OFF });
@@ -78,19 +102,24 @@ export async function accountRoutes(fastify: FastifyInstance) {
     const db = await getDb();
     const passwordHash = await bcrypt.hash(body.password, 10);
 
-    const row = await consumeToken(db, 'confirm', body.token);
-    if (!row) return reply.status(400).send({ error: BAD_CONFIRM_LINK });
-    // O e-mail ganhou conta depois do pedido (ex.: a pessoa entrou pelo SSO): o link não define senha nela.
-    if (await db.get('SELECT id FROM users WHERE lower(email) = ?', [row.email])) {
-      return reply.status(400).send({ error: BAD_CONFIRM_LINK });
-    }
+    // Consumo do link e criação da conta na mesma transação: se a criação falhar, o link volta a valer (antes ele
+    // ficava gasto e a pessoa precisava pedir o cadastro de novo).
+    let email: string | null;
     try {
-      await createAccount(db, { name: body.name, email: row.email, passwordHash, role: 'user', emailVerified: true });
+      email = await db.transaction(async (tx) => {
+        const row = await consumeToken(tx, 'confirm', body.token);
+        if (!row) return null;
+        // O e-mail ganhou conta depois do pedido (ex.: a pessoa entrou pelo SSO): o link não define senha nela.
+        if (await tx.get('SELECT id FROM users WHERE lower(email) = ?', [row.email])) return null;
+        await createAccount(tx, { name: body.name, email: row.email, passwordHash, role: 'user', emailVerified: true });
+        return row.email;
+      });
     } catch (err) {
       request.log.warn({ err }, 'cadastro: confirmação não criou a conta');
-      return reply.status(400).send({ error: BAD_CONFIRM_LINK });
+      return reply.status(500).send({ error: CONFIRM_FAILED });
     }
-    return reply.status(201).send({ success: true, email: row.email, message: 'Conta criada. Entre com o seu e-mail e a sua senha.' });
+    if (!email) return reply.status(400).send({ error: BAD_CONFIRM_LINK });
+    return reply.status(201).send({ success: true, email, message: 'Conta criada. Entre com o seu e-mail e a sua senha.' });
   });
 
   fastify.post('/_admin/auth/forgot-password', perHour(5), async (request, reply) => {
