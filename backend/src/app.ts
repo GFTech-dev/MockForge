@@ -1,4 +1,4 @@
-import Fastify, { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import Fastify, { FastifyInstance, FastifyReply, FastifyRequest, FastifyServerOptions } from 'fastify';
 import cors from '@fastify/cors';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
@@ -17,14 +17,17 @@ import { closeDb, getDb, storedJwtSecret } from './db/database';
 import { loadConfig, type AppConfig } from './config';
 import { perClientMax, rateLimitKey } from './rateLimit';
 import { landingHtml } from './landing';
+import { requestLogOptions } from './requestLog';
 
 const CORS_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 
 export async function buildApp(
-  options: { logger?: boolean; config?: Partial<AppConfig>; publicDir?: string } = {}
+  options: { logger?: boolean; logStream?: { write(line: string): void }; config?: Partial<AppConfig>; publicDir?: string } = {}
 ): Promise<FastifyInstance> {
   const config = { ...loadConfig(), ...options.config };
-  const app = Fastify({ logger: options.logger ?? true, trustProxy: config.trustProxy });
+  // A URL registrada a cada requisição sai sem os valores da query string (veja requestLog.ts).
+  const logger: FastifyServerOptions['logger'] = (options.logger ?? true) && { ...requestLogOptions, ...(options.logStream ? { stream: options.logStream } : {}) };
+  const app = Fastify({ logger, trustProxy: config.trustProxy });
   if (!ssoConfig()) {
     // Padrão da casa: SSO nos apps internos. Só avisa; o login por senha continua funcionando.
     app.log.warn('SSO desligado (faltam SSO_ISSUER, SSO_CLIENT_ID ou PUBLIC_URL): o painel aceita só e-mail e senha.');

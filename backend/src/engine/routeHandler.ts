@@ -5,7 +5,7 @@ import { findBestMatch, describeStatefulTarget } from './routeMatcher';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { isAllowedResponseHeader } from '../validation';
 import { WORKSPACE_PREFIX } from '../auth/accounts';
-import { allowMockRequest, pruneLogs, quotas, restrictedAccount } from '../quotas';
+import { allowMockRequest, pruneLogs, quotas, restrictedAccount, unrestrictedLogsPerEndpoint } from '../quotas';
 
 function parseJsonObject(text: string | null | undefined): Record<string, any> {
   if (!text) return {};
@@ -103,7 +103,7 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
   );
   if (!workspace || workspace.ownerDisabledAt) return notFound();
 
-  // Os workspaces das contas públicas têm cotas (veja quotas.ts); os do administrador, não.
+  // Os workspaces das contas públicas têm cotas (veja quotas.ts); os do administrador, não (só o teto de logs).
   const limits = restrictedAccount({ role: workspace.ownerRole, selfSignup: workspace.ownerSelfSignup }) ? quotas() : null;
   if (limits && !allowMockRequest(endpoint.workspaceId, limits.mockRequestsPerMinute)) {
     reply.header('Retry-After', '60');
@@ -132,7 +132,9 @@ export async function handleMockRequest(request: FastifyRequest, reply: FastifyR
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
       [randomUUID(), endpoint.id, pathname, reqMethod, statusCode, delayMs, shouldSimulateError ? 1 : 0]
     );
-    if (limits) await pruneLogs(db, endpoint.id, limits.logsPerEndpoint);
+    // Com cota, o teto é o da cota; sem cota, um teto maior (LOGS_PER_ENDPOINT; 0 = sem poda).
+    const keepLogs = limits ? limits.logsPerEndpoint : unrestrictedLogsPerEndpoint();
+    if (limits || keepLogs > 0) await pruneLogs(db, endpoint.id, keepLogs);
   };
 
   if (shouldSimulateError) {

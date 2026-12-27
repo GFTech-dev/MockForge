@@ -41,9 +41,10 @@ test('cadastro: o pedido não cria conta; o link do e-mail usa PUBLIC_URL e a co
   const mensagem = caixa.find((m) => m.to === 'ana@exemplo.com')!;
   assert.ok(mensagem, 'o e-mail de confirmação foi enviado');
   const link = /https?:\/\/\S+/.exec(mensagem.text)![0];
-  assert.ok(link.startsWith('https://mock.exemplo/?confirmar='), 'o link sai de PUBLIC_URL, não do cabeçalho Host');
+  assert.ok(link.startsWith('https://mock.exemplo/#confirmar='), 'o link sai de PUBLIC_URL, não do cabeçalho Host');
+  assert.equal(new URL(link).search, '', 'o token vai no fragmento, que o navegador não manda ao servidor');
   assert.ok(!mensagem.text.includes('atacante.exemplo') && !mensagem.html.includes('atacante.exemplo'));
-  assert.ok(mensagem.html.includes('https://mock.exemplo/?confirmar='));
+  assert.ok(mensagem.html.includes('https://mock.exemplo/#confirmar='));
   assert.ok(!/<img|https?:\/\/(?!mock\.exemplo)/.test(mensagem.html), 'sem imagem nem endereço externo no HTML');
 
   const token = await tokenDoEmail('ana@exemplo.com', 'confirmar');
@@ -74,6 +75,76 @@ test('cadastro: o pedido não cria conta; o link do e-mail usa PUBLIC_URL e a co
   assert.equal(me.workspaces.length, 1, 'a conta nasce com o próprio workspace');
   assert.equal(me.workspaces[0].memberRole, 'owner');
   assert.equal(me.workspaces[0].mockBasePath, `/w/${me.workspaces[0].id}`);
+});
+
+test('cadastro: falha ao criar a conta não gasta o link (consumo e criação na mesma transação)', async () => {
+  const email = 'falha@exemplo.com';
+  await post('/_admin/auth/signup', { email });
+  const token = await tokenDoEmail(email, 'confirmar');
+  const db = await getDb();
+
+  // Sem a tabela dos integrantes, a criação quebra no meio (o usuário já foi inserido, o workspace também).
+  await db.exec('ALTER TABLE workspace_members RENAME TO workspace_members_fora');
+  let falhou;
+  try {
+    falhou = await post('/_admin/auth/confirm', { token, name: 'Falha', password: 'senha-da-falha-1' });
+  } finally {
+    await db.exec('ALTER TABLE workspace_members_fora RENAME TO workspace_members');
+  }
+  assert.equal(falhou.statusCode, 500, falhou.body);
+  assert.match(falhou.json().error, /link continua valendo/);
+  assert.equal(await usuario(email), undefined, 'nada da conta ficou pela metade');
+  const { usedAt } = (await db.get<{ usedAt: string | null }>('SELECT usedAt FROM auth_tokens WHERE tokenHash = ?', [hashToken(token)]))!;
+  assert.equal(usedAt, null, 'o link não foi gasto');
+
+  // O mesmo link cria a conta na tentativa seguinte.
+  const ok = await post('/_admin/auth/confirm', { token, name: 'Falha', password: 'senha-da-falha-1' });
+  assert.equal(ok.statusCode, 201, ok.body);
+  await login(app, email, 'senha-da-falha-1');
+});
+
+test('conferência do link: diz se vale sem gastá-lo, não revela o e-mail e tem limite por cliente', async () => {
+  const check = async (kind: string, token: string, ip?: string) => post('/_admin/auth/link/check', { kind, token }, { ip });
+  const email = 'nina@exemplo.com';
+  await post('/_admin/auth/signup', { email });
+  const token = await tokenDoEmail(email, 'confirmar');
+
+  // Vale, quantas vezes perguntar, e a resposta é só isso.
+  for (let i = 0; i < 2; i++) {
+    const res = await check('confirm', token);
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json(), { valid: true });
+  }
+  // Tipo trocado, token inventado e token malformado não valem.
+  assert.deepEqual((await check('reset', token)).json(), { valid: false });
+  assert.deepEqual((await check('confirm', 'x'.repeat(43))).json(), { valid: false });
+  assert.equal((await check('confirm', 'curto')).statusCode, 400);
+  assert.equal((await check('outro', token)).statusCode, 400);
+
+  // Depois de conferido, o link ainda cria a conta; usado, deixa de valer.
+  assert.equal((await post('/_admin/auth/confirm', { token, name: 'Nina', password: 'senha-da-nina-1' })).statusCode, 201);
+  assert.deepEqual((await check('confirm', token)).json(), { valid: false });
+
+  // Redefinição: vale enquanto não vence nem é usado.
+  await passarUmMinuto(email);
+  await post('/_admin/auth/forgot-password', { email });
+  const reset = await tokenDoEmail(email, 'redefinir');
+  assert.deepEqual((await check('reset', reset)).json(), { valid: true });
+  const db = await getDb();
+  await db.run('UPDATE auth_tokens SET expiresAt = ? WHERE tokenHash = ?', [new Date(Date.now() - 1000).toISOString(), hashToken(reset)]);
+  assert.deepEqual((await check('reset', reset)).json(), { valid: false });
+
+  // Link de cadastro cujo e-mail ganhou conta por outro caminho (SSO): a confirmação recusaria, a conferência avisa.
+  await post('/_admin/auth/signup', { email: 'olga@exemplo.com' });
+  const pendente = await tokenDoEmail('olga@exemplo.com', 'confirmar');
+  await entrarPeloSso(app, { sub: 'sub-olga', email: 'olga@exemplo.com' });
+  assert.deepEqual((await check('confirm', pendente)).json(), { valid: false });
+
+  // Mesmo limite das rotas de conta que recebem o link (20 por hora por cliente).
+  const ip = '203.0.113.77';
+  const codigos: number[] = [];
+  for (let i = 0; i < 22; i++) codigos.push((await check('confirm', 'y'.repeat(43), ip)).statusCode);
+  assert.deepEqual(codigos, [...Array(20).fill(200), 429, 429]);
 });
 
 test('cadastro: a resposta não revela se o e-mail já tem conta, e nenhum e-mail sai para quem já tem', async () => {

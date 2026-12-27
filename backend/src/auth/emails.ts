@@ -3,6 +3,10 @@ import type { MailMessage } from '../mail';
 /**
  * E-mails do cadastro: texto simples e um HTML sóbrio, sem imagem externa nem rastreamento. O link sempre começa
  * pelo endereço público configurado (PUBLIC_URL).
+ *
+ * O token vai no fragmento (#confirmar=..., #redefinir=...): o navegador não manda o fragmento ao servidor, então o
+ * token não passa por log de requisição, de proxy nem pelo cabeçalho Referer. O painel lê o fragmento e manda o token
+ * no corpo de um POST. (Os links antigos, com o token na query string, continuam abrindo a mesma tela.)
  */
 const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -24,7 +28,7 @@ function layout(title: string, paragraphs: string[], link: { label: string; url:
 
 /** Sem nome nem outro texto vindo do pedido: quem pede o cadastro não escreve nada no e-mail que outra pessoa recebe. */
 export function confirmationEmail(to: string, baseUrl: string, token: string): MailMessage {
-  const url = `${baseUrl}/?confirmar=${encodeURIComponent(token)}`;
+  const url = `${baseUrl}/#confirmar=${encodeURIComponent(token)}`;
   const intro = 'Recebemos um pedido de cadastro no MockForge com este e-mail.';
   const action = 'Para criar a conta, abra o link abaixo e escolha o seu nome e a sua senha. Ele vale por 24 horas e só pode ser usado uma vez.';
   const footer = 'Se não foi você que pediu, ignore esta mensagem: nenhuma conta é criada sem a confirmação.';
@@ -37,7 +41,7 @@ export function confirmationEmail(to: string, baseUrl: string, token: string): M
 }
 
 export function resetEmail(to: string, name: string, baseUrl: string, token: string): MailMessage {
-  const url = `${baseUrl}/?redefinir=${encodeURIComponent(token)}`;
+  const url = `${baseUrl}/#redefinir=${encodeURIComponent(token)}`;
   const intro = `Olá, ${name}. Recebemos um pedido para redefinir a senha da sua conta no MockForge.`;
   const action = 'Use o link abaixo para escolher uma senha nova. Ele vale por 1 hora e só pode ser usado uma vez.';
   const footer = 'Se não foi você que pediu, ignore esta mensagem: a senha atual continua valendo.';
