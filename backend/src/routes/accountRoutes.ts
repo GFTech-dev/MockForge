@@ -167,7 +167,7 @@ export async function accountRoutes(fastify: FastifyInstance) {
     const body = parseOr400(unlinkSsoBody, request.body, reply);
     if (!body) return;
     const db = await getDb();
-    const user = await db.get('SELECT * FROM users WHERE id = ?', [request.user.id]);
+    const user = await db.get('SELECT id, role, ssoSub, password FROM users WHERE id = ?', [request.user.id]);
     if (!user?.ssoSub) return reply.status(400).send({ error: 'Esta conta não está vinculada ao SSO.' });
     if (passwordClosed()) {
       return reply.status(400).send({ error: 'Esta instância só aceita entrada pelo SSO: sem o vínculo a conta não teria como entrar.' });

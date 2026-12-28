@@ -31,17 +31,19 @@ jobs:
             backend/package-lock.json
             frontend/package-lock.json
 
-      - name: Backend - instalar, checar tipos e testar
+      - name: Backend - instalar, lint, checar tipos e testar
         working-directory: backend
         run: |
           npm ci --no-audit --no-fund
+          npm run lint
           npm run typecheck
           npm test
 
-      - name: Frontend - instalar e compilar
+      - name: Frontend - instalar, lint e compilar
         working-directory: frontend
         run: |
           npm ci --no-audit --no-fund
+          npm run lint
           npm run build
 
   build-and-push:
