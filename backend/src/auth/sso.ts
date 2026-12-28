@@ -4,6 +4,7 @@ import { getDb, type Db } from '../db/database';
 import { issueSession, SESSION_MAX_AGE_SECONDS } from './session';
 import { clearAccountFailures, clearFailures } from './loginThrottle';
 import { createAccount } from './accounts';
+import { SESSION_USER_COLUMNS } from '../db/colunas';
 import { perClientMax } from '../rateLimit';
 import { publicBaseUrl } from '../publicUrl';
 import { publicMode } from '../quotas';
@@ -265,7 +266,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     if (s.link) {
       // Vínculo: a conta é a que estava logada no começo do fluxo, com as sessões ainda valendo (sem logout nem
       // troca de senha no meio do caminho). O e-mail do SSO não precisa ser o mesmo da conta.
-      const target = await db.get('SELECT * FROM users WHERE id = ?', [s.link.id]);
+      const target = await db.get(`SELECT ${SESSION_USER_COLUMNS} FROM users WHERE id = ?`, [s.link.id]);
       if (!target || target.disabledAt || Number(target.tokenVersion ?? 0) !== s.link.tv) return back('sessao');
       const owner = await db.get<{ id: string }>('SELECT id FROM users WHERE ssoSub = ?', [sub]);
       if (owner && owner.id !== target.id) return back('ja-vinculado');
@@ -276,9 +277,9 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     }
 
     // 1. Pelo `sub` gravado. 2. Pelo e-mail, só com os dois lados confirmados. 3. Conta nova, se a instância deixa.
-    let user = await db.get('SELECT * FROM users WHERE ssoSub = ?', [sub]);
+    let user = await db.get(`SELECT ${SESSION_USER_COLUMNS} FROM users WHERE ssoSub = ?`, [sub]);
     if (!user) {
-      const byEmail = await db.get('SELECT * FROM users WHERE lower(email) = ?', [email]);
+      const byEmail = await db.get(`SELECT ${SESSION_USER_COLUMNS} FROM users WHERE lower(email) = ?`, [email]);
       if (byEmail) {
         // Já é de outro usuário do SSO (que trocou de e-mail lá, por exemplo): não troca de dono pelo e-mail.
         if (byEmail.ssoSub) return back('outra-conta');

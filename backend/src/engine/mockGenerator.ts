@@ -593,7 +593,7 @@ export function parseUserSchema(input: string | object): any {
   if (typeof input === 'object') return input;
   try {
     return JSON.parse(input);
-  } catch (err) {
+  } catch {
     return {
       id: "uuid",
       nome: "Nome Exemplo",
