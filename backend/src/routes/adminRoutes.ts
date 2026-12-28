@@ -2,6 +2,7 @@ import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { randomBytes, randomUUID } from 'crypto';
 import { getDb, type Db } from '../db/database';
+import { ENDPOINT_COLUMNS, ENDPOINT_VERSION_COLUMNS, REQUEST_LOG_COLUMNS, SESSION_USER_COLUMNS } from '../db/colunas';
 import {
   extractFieldsFromSchema,
   generateMockFromTemplate,
@@ -133,7 +134,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const locked = lockedFor(body.email, request.ip);
     if (locked > 0) return tooMany(locked);
 
-    const user = await db.get('SELECT * FROM users WHERE email = ?', [body.email]);
+    const user = await db.get(`SELECT ${SESSION_USER_COLUMNS}, password, failedLoginAttempts, lockedUntil FROM users WHERE email = ?`, [body.email]);
     // Conta desativada e conta sem senha (só SSO) respondem o mesmo 401 de senha errada.
     const usable = user && !accountLocked(user) && !user.disabledAt && Boolean(user.password);
     let passwordOk = false;
@@ -183,7 +184,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (!body) return;
     const db = await getDb();
 
-    const user = await db.get('SELECT * FROM users WHERE id = ?', [request.user.id]);
+    const user = await db.get('SELECT id, password FROM users WHERE id = ?', [request.user.id]);
     if (user && !user.password) {
       return reply.status(400).send({ error: 'Esta conta entra pelo SSO e ainda não tem senha. Saia e use "Esqueci minha senha" para criar uma.' });
     }
@@ -363,7 +364,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (!workspaceId) return reply.status(400).send({ error: 'workspaceId é obrigatório' });
     if (!(await requireWorkspaceAccess(request, reply, workspaceId))) return;
     const db = await getDb();
-    return db.all('SELECT * FROM endpoints WHERE workspaceId = ? ORDER BY createdAt DESC', [workspaceId]);
+    return db.all(`SELECT ${ENDPOINT_COLUMNS} FROM endpoints WHERE workspaceId = ? ORDER BY createdAt DESC`, [workspaceId]);
   });
 
   fastify.get('/_admin/endpoints/:id', auth, async (request, reply) => {
@@ -394,7 +395,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
       body.workspaceId
     ]);
 
-    return reply.status(201).send(await db.get('SELECT * FROM endpoints WHERE id = ?', [id]));
+    return reply.status(201).send(await db.get(`SELECT ${ENDPOINT_COLUMNS} FROM endpoints WHERE id = ?`, [id]));
   });
 
   fastify.put('/_admin/endpoints/:id', auth, async (request, reply) => {
@@ -439,7 +440,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     ]);
     forgetRoute(id);
 
-    return reply.send(await db.get('SELECT * FROM endpoints WHERE id = ?', [id]));
+    return reply.send(await db.get(`SELECT ${ENDPOINT_COLUMNS} FROM endpoints WHERE id = ?`, [id]));
   });
 
   fastify.delete('/_admin/endpoints/:id', auth, async (request, reply) => {
@@ -466,7 +467,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (!workspace) return reply.status(404).send({ error: 'Workspace não encontrado.' });
     if (!(await requireWorkspaceAccess(request, reply, wsId))) return;
 
-    const rows = await db.all<Record<string, unknown>>('SELECT * FROM endpoints WHERE workspaceId = ? ORDER BY createdAt ASC', [wsId]);
+    const rows = await db.all<Record<string, unknown>>(`SELECT ${EXPORTED_FIELDS.join(', ')} FROM endpoints WHERE workspaceId = ? ORDER BY createdAt ASC`, [wsId]);
     const endpoints = rows.map((row) => Object.fromEntries(EXPORTED_FIELDS.map((field) => [field, row[field] ?? null])));
     const fileName = `mockforge-${workspace.name.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').toLowerCase() || 'workspace'}.json`;
 
@@ -488,7 +489,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const body = parseOr400(importBody, request.body, reply);
     if (!body) return;
 
-    const existing = await db.all<any>('SELECT * FROM endpoints WHERE workspaceId = ?', [wsId]);
+    const existing = await db.all<any>(`SELECT ${ENDPOINT_COLUMNS} FROM endpoints WHERE workspaceId = ?`, [wsId]);
     const byRoute = new Map(existing.map((ep) => [`${ep.method} ${ep.path}`, ep]));
 
     // Cota: conta os mocks que a importação vai criar (os que substituem ou são ignorados não somam). Ou a
@@ -573,7 +574,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     const { id, versionId } = request.params as { id: string; versionId: string };
     if (!(await loadEndpointWithAccess(request, reply, id))) return;
     const db = await getDb();
-    const version = await db.get('SELECT * FROM endpoint_versions WHERE id = ? AND endpointId = ?', [versionId, id]);
+    const version = await db.get(`SELECT ${ENDPOINT_VERSION_COLUMNS} FROM endpoint_versions WHERE id = ? AND endpointId = ?`, [versionId, id]);
     if (!version) return reply.status(404).send({ error: 'Versão não encontrada.' });
     return version;
   });
@@ -584,7 +585,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     if (!existing) return;
     const db = await getDb();
 
-    const version = await db.get('SELECT * FROM endpoint_versions WHERE id = ? AND endpointId = ?', [versionId, id]);
+    const version = await db.get(`SELECT ${ENDPOINT_VERSION_COLUMNS} FROM endpoint_versions WHERE id = ? AND endpointId = ?`, [versionId, id]);
     if (!version) return reply.status(404).send({ error: 'Versão não encontrada.' });
 
     // O estado atual também vira versão, para que o restore possa ser desfeito.
@@ -601,7 +602,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
     ]);
     forgetRoute(id);
 
-    return reply.send(await db.get('SELECT * FROM endpoints WHERE id = ?', [id]));
+    return reply.send(await db.get(`SELECT ${ENDPOINT_COLUMNS} FROM endpoints WHERE id = ?`, [id]));
   });
 
   fastify.post('/_admin/endpoints/:id/reset-state', auth, async (request, reply) => {
@@ -683,7 +684,7 @@ export async function adminRoutes(fastify: FastifyInstance, opts: { cookieSecure
       `SELECT COUNT(*) as total FROM request_logs r JOIN endpoints e ON r.endpointId = e.id ${where}`, params
     ))!;
     const logs = await db.all(
-      `SELECT r.* FROM request_logs r JOIN endpoints e ON r.endpointId = e.id ${where} ORDER BY r.timestamp DESC LIMIT ? OFFSET ?`,
+      `SELECT ${REQUEST_LOG_COLUMNS} FROM request_logs r JOIN endpoints e ON r.endpointId = e.id ${where} ORDER BY r.timestamp DESC LIMIT ? OFFSET ?`,
       [...params, query.limit, query.offset]
     );
     reply.header('X-Total-Count', String(total));

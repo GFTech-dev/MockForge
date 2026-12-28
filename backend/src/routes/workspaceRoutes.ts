@@ -2,6 +2,7 @@ import { FastifyInstance } from 'fastify';
 import { randomUUID } from 'crypto';
 import bcrypt from 'bcryptjs';
 import { getDb } from '../db/database';
+import { ENDPOINT_COLUMNS } from '../db/colunas';
 import { buildOpenApiSpec } from '../engine/openapiGenerator';
 import { requireWorkspaceAccess } from '../auth/access';
 import { addMemberBody, parseOr400, resetPasswordBody } from '../validation';
@@ -23,7 +24,7 @@ export async function workspaceRoutes(fastify: FastifyInstance) {
     if (!workspace) return reply.status(404).send({ error: 'Workspace não encontrado.' });
     if (!(await requireWorkspaceAccess(request, reply, wsId))) return;
 
-    const endpoints = await db.all('SELECT * FROM endpoints WHERE workspaceId = ?', [wsId]);
+    const endpoints = await db.all(`SELECT ${ENDPOINT_COLUMNS} FROM endpoints WHERE workspaceId = ?`, [wsId]);
     // Com PUBLIC_URL, o endereço do servidor na especificação sai dela, e não do cabeçalho Host de quem pediu.
     const origin = publicBaseUrl() ?? `${request.protocol}://${request.host}`;
     return reply.send(buildOpenApiSpec(workspace, endpoints, `${origin}${mockBasePath(workspace)}`));

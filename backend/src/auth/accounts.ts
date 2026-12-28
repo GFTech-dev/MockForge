@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'crypto';
 import type { Db } from '../db/database';
+import { SESSION_USER_COLUMNS, TOKEN_COLUMNS } from '../db/colunas';
 
 /** Prefixo do endereço dos mocks de um workspace que não responde na raiz: /w/<id do workspace>/<caminho do mock>. */
 export const WORKSPACE_PREFIX = '/w/';
@@ -59,7 +60,7 @@ export async function createAccount(db: Db, account: NewAccount) {
     await createOwnWorkspace(tx, userId, account.name, account.role === 'admin');
     await tx.run("DELETE FROM auth_tokens WHERE email = ? AND kind = 'confirm'", [account.email]);
   });
-  return (await db.get('SELECT * FROM users WHERE id = ?', [userId]))!;
+  return (await db.get(`SELECT ${SESSION_USER_COLUMNS} FROM users WHERE id = ?`, [userId]))!;
 }
 
 export async function createOwnWorkspace(tx: Db, userId: string, userName: string, rootPaths: boolean) {
@@ -125,7 +126,7 @@ export interface TokenRow {
  */
 export async function peekToken(db: Db, kind: TokenKind, token: string, now = Date.now()): Promise<TokenRow | null> {
   const row = await db.get<TokenRow>(
-    'SELECT * FROM auth_tokens WHERE tokenHash = ? AND kind = ? AND usedAt IS NULL AND expiresAt > ?',
+    `SELECT ${TOKEN_COLUMNS} FROM auth_tokens WHERE tokenHash = ? AND kind = ? AND usedAt IS NULL AND expiresAt > ?`,
     [hashToken(token), kind, new Date(now).toISOString()]
   );
   return row ?? null;
@@ -143,5 +144,5 @@ export async function consumeToken(db: Db, kind: TokenKind, token: string, now =
     [nowIso, tokenHash, kind, nowIso]
   );
   if (result.changes !== 1) return null;
-  return (await db.get<TokenRow>('SELECT * FROM auth_tokens WHERE tokenHash = ?', [tokenHash])) ?? null;
+  return (await db.get<TokenRow>(`SELECT ${TOKEN_COLUMNS} FROM auth_tokens WHERE tokenHash = ?`, [tokenHash])) ?? null;
 }
