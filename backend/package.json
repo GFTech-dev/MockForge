@@ -8,7 +8,8 @@
     "start": "node dist/index.js",
     "test": "node --import tsx --test test/*.test.ts",
     "importar-sqlite": "node dist/scripts/importar-sqlite.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src test"
   },
   "dependencies": {
     "@faker-js/faker": "^10.6.0",
@@ -28,6 +29,7 @@
     "@types/node": "^26.6.11",
     "@types/nodemailer": "^8.0.2",
     "@types/pg": "^8.23.1",
+    "oxlint": "^1.100.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   },
