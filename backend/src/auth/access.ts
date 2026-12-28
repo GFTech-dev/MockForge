@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { getDb } from '../db/database';
+import { ENDPOINT_COLUMNS } from '../db/colunas';
 
 export type WorkspaceRole = 'owner' | 'member' | 'admin';
 
@@ -41,7 +42,7 @@ export async function requireWorkspaceAccess(
  */
 export async function loadEndpointWithAccess(request: FastifyRequest, reply: FastifyReply, endpointId: string): Promise<any | null> {
   const db = await getDb();
-  const endpoint = await db.get('SELECT * FROM endpoints WHERE id = ?', [endpointId]);
+  const endpoint = await db.get(`SELECT ${ENDPOINT_COLUMNS} FROM endpoints WHERE id = ?`, [endpointId]);
   if (!endpoint) {
     reply.status(404).send({ error: 'Endpoint não encontrado.' });
     return null;
