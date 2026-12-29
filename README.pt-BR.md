@@ -128,8 +128,9 @@ Acesse o Painel Web em: **`http://localhost:3001`**
 | `SSO_ISSUER`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | SSO da casa (OIDC, ex.: Zitadel), opcional: põe "Entrar com GFTech SSO". Retorno `{PUBLIC_URL}/_admin/auth/sso/callback`. O e-mail do SSO precisa estar verificado. A conta casa primeiro pelo identificador do SSO (`sub`) e, na primeira vez, pelo e-mail, só se o e-mail do usuário local estiver confirmado. Com o cadastro desligado, só entra quem já tem usuário (ou quem tem o papel de administrador do projeto). |
 | `SSO_PROJECT_ID`, `SSO_REQUIRED_ROLE`, `SSO_ONLY` | Id do projeto no SSO, o papel exigido para entrar e `true` para desligar o login por senha. Os papéis são lidos só da claim desse projeto (`urn:zitadel:iam:org:project:<id>:roles`); papéis de outros projetos não contam. |
 | `SSO_ADMIN_ROLE` | Papel do projeto (`SSO_PROJECT_ID`) que faz de alguém administrador do MockForge (padrão `admin`). Vale a cada entrada pelo SSO: quem perde o papel deixa de ser administrador na entrada seguinte. Sem `SSO_PROJECT_ID`, o SSO não mexe em perfis. |
-| `SIGNUP_ENABLED` | `true` abre o cadastro público (padrão: desligado). Quem entra pelo SSO sem ter usuário ganha uma conta comum com um workspace só dela; com SMTP e `PUBLIC_URL` configurados, também há cadastro por e-mail e senha com confirmação do e-mail. As contas criadas assim têm cotas e os mocks delas respondem em `/w/<id do workspace>/...`. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Servidor de envio de e-mail (confirmação de cadastro e redefinição de senha). Porta padrão `587` com STARTTLS; `SMTP_FROM` é o remetente (padrão: `SMTP_USER`). Sem SMTP, o cadastro por senha e o "Esqueci minha senha" ficam desligados. `SMTP_PASSWORD` é segredo. |
+| `SIGNUP_ENABLED` | `true` abre o cadastro público (padrão: desligado). Quem entra pelo SSO sem ter usuário ganha uma conta comum com um workspace só dela; com o envio de e-mail (serviço de envio ou SMTP, abaixo) e `PUBLIC_URL` configurados, também há cadastro por e-mail e senha com confirmação do e-mail. As contas criadas assim têm cotas e os mocks delas respondem em `/w/<id do workspace>/...`. |
+| `NOTIFIER_URL`, `NOTIFIER_KEY`, `NOTIFIER_TIMEOUT_SECONDS` | Opcional: envia os e-mails (confirmação de cadastro e redefinição de senha) por um serviço de envio compatível com a API do Notifier, por HTTP, em vez de SMTP. `NOTIFIER_URL` é o endereço base do serviço (ex.: `https://notifier.example.com`; só `https`, `http` apenas em `localhost`/`127.0.0.1`) e `NOTIFIER_KEY` é a chave da aplicação (segredo). Com as duas definidas é o caminho usado e `SMTP_*` é ignorado; com só uma delas nenhum e-mail sai e o motivo aparece no log da subida. Tempo máximo do pedido em segundos, padrão `10`. Veja [Envio de e-mail](#envio-de-e-mail). |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Servidor de envio de e-mail, usado quando o serviço acima não está configurado. Porta padrão `587` com STARTTLS; `SMTP_FROM` é o remetente (padrão: `SMTP_USER`). Sem nenhum dos dois, o cadastro por senha e o "Esqueci minha senha" ficam desligados. `SMTP_PASSWORD` é segredo. |
 | `SMTP_TLS` | `starttls` (padrão), `ssl` (padrão na porta 465) ou `none` (só para servidor de teste local). |
 | `EMAIL_MAX_PER_HOUR` | Teto de e-mails enviados por hora pela instância (padrão `60`). Além dele, cada destinatário recebe no máximo 1 e-mail por minuto. |
 | `QUOTA_WORKSPACES_PER_USER`, `QUOTA_ENDPOINTS_PER_WORKSPACE`, `QUOTA_SCHEMA_CHARS` | Cotas das contas de cadastro público: workspaces por conta (padrão `3`), mocks por workspace (`30`) e tamanho do modelo de um mock em caracteres (`50000`). |
@@ -206,9 +207,37 @@ https://mockforge-staging.apps.gftech.dev.br). Roda no cluster do Pilar e é pub
   banco criado antes desta versão mantém o administrador `admin@mockforge.com`: ele continua entrando com a senha,
   mas esse e-mail não é tratado como confirmado (não casa com o SSO nem recebe link de redefinição).
 
+#### Envio de e-mail
+
+O MockForge envia dois e-mails: o link de confirmação do cadastro e o link de redefinição de senha. Há dois
+caminhos, escolhidos pelas variáveis de ambiente:
+
+| Definido | Caminho |
+|---|---|
+| `NOTIFIER_URL` **e** `NOTIFIER_KEY` | Um serviço de envio compatível com a API do Notifier. `SMTP_*` é ignorado. |
+| nenhuma das duas, com `SMTP_HOST` e um remetente | SMTP, direto no seu servidor de e-mail. |
+| só uma das duas, URL que não é `https` (fora `localhost`/`127.0.0.1`) ou tempo inválido | Erro de configuração: nenhum e-mail sai (o SMTP não entra no lugar em silêncio), o cadastro por senha e a redefinição ficam desligados, e o motivo aparece no log da subida. |
+
+O que o MockForge espera do serviço:
+
+- `POST {NOTIFIER_URL}/api/v1/mensagens` com `Authorization: Bearer <NOTIFIER_KEY>` e o corpo JSON
+  `{"para": ["pessoa@example.com"], "assunto": "...", "texto": "...", "html": "..."}` (destinatários, assunto, texto
+  puro e HTML). O remetente é o do serviço: o MockForge não escolhe o endereço de origem, e `SMTP_FROM` não vale aqui.
+- Qualquer resposta `2xx` (o serviço responde `202`) quer dizer que a mensagem foi **aceita na fila do serviço**, não
+  que foi entregue; a entrega e as novas tentativas são dele.
+- Os dois links vão com o cabeçalho `Idempotency-Key`, derivado do token do link: o mesmo link nunca sai duas vezes.
+  Pedir o link de novo gera um token novo e uma chave nova.
+- Falha de rede, tempo esgotado ou `5xx`: uma nova tentativa imediata, com a mesma `Idempotency-Key`. Respostas `4xx`
+  e `429` (limite de envios) não são repetidas. A falha nunca muda o que a tela de cadastro ou de redefinição
+  responde; a pessoa pode pedir o link de novo.
+- A chave, o endereço do destinatário e o conteúdo da mensagem nunca vão para o log: só o status e o código de erro
+  do serviço.
+
+`EMAIL_MAX_PER_HOUR` e o limite de um e-mail por minuto por destinatário valem nos dois caminhos.
+
 #### Cadastro público e isolamento
 
-- Desligado por padrão. `SIGNUP_ENABLED=true` liga; sem SMTP, só o caminho pelo SSO.
+- Desligado por padrão. `SIGNUP_ENABLED=true` liga; sem envio de e-mail, só o caminho pelo SSO.
 - O pedido de cadastro recebe só o e-mail. A conta nasce quando a pessoa abre o link (24 h, uso único) e escolhe
   nome e senha. O link de redefinição de senha vale 1 h.
 - Cada conta nasce com um workspace só dela. Os mocks das contas de cadastro público respondem em

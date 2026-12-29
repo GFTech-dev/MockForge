@@ -2,21 +2,34 @@ import nodemailer from 'nodemailer';
 import { randomUUID } from 'crypto';
 import type { Db } from './db/database';
 import { emailMaxPerHour } from './quotas';
+import { notifierConfig, notifierSender } from './notifier';
 
 /**
- * Envio de e-mail (confirmação de cadastro e redefinição de senha) por SMTP, configurado só por variáveis de
- * ambiente: SMTP_HOST, SMTP_PORT (padrão 587), SMTP_USER, SMTP_PASSWORD (segredo), SMTP_FROM e SMTP_TLS.
- * SMTP_TLS: "starttls" (padrão: a conexão só segue se o servidor aceitar STARTTLS), "ssl" (TLS desde o início;
- * padrão na porta 465) ou "none" (sem TLS: só para um servidor falso local, em desenvolvimento e teste).
+ * Envio de e-mail (confirmação de cadastro e redefinição de senha), configurado só por variáveis de ambiente. Há
+ * dois caminhos:
  *
- * Sem SMTP_HOST e sem remetente não há envio, e o que depende de e-mail (cadastro por senha, redefinição) fica
- * desligado. O link de um e-mail nunca vai para o log.
+ * - Um serviço de envio compatível com a API do Notifier (veja notifier.ts): NOTIFIER_URL e NOTIFIER_KEY (segredo).
+ *   Com as duas definidas é o caminho usado, e o SMTP abaixo é ignorado.
+ * - SMTP direto, quando o serviço não está configurado: SMTP_HOST, SMTP_PORT (padrão 587), SMTP_USER, SMTP_PASSWORD
+ *   (segredo), SMTP_FROM e SMTP_TLS. SMTP_TLS: "starttls" (padrão: a conexão só segue se o servidor aceitar
+ *   STARTTLS), "ssl" (TLS desde o início; padrão na porta 465) ou "none" (sem TLS: só para um servidor falso local,
+ *   em desenvolvimento e teste).
+ *
+ * Sem nenhum dos dois (sem SMTP_HOST ou sem remetente) não há envio, e o que depende de e-mail (cadastro por senha,
+ * redefinição) fica desligado. O serviço configurado pela metade (só a URL, só a chave, endereço que não é https)
+ * é erro de configuração: também não há envio, e o SMTP não entra no lugar em silêncio (veja mailConfigError).
+ * O link de um e-mail nunca vai para o log.
  */
 export interface MailMessage {
   to: string;
   subject: string;
   text: string;
   html: string;
+  /**
+   * Chave estável do fato que gerou a mensagem (o link do e-mail), para o Idempotency-Key do serviço de envio: a
+   * mesma mensagem entregue duas vezes sai uma só. O SMTP não usa.
+   */
+  idempotencyKey?: string;
 }
 
 export type MailSender = (message: MailMessage) => Promise<void>;
@@ -66,13 +79,24 @@ function smtpSender(cfg: SmtpConfig): MailSender {
 let testSender: MailSender | null = null;
 let cached: { key: string; sender: MailSender } | null = null;
 
-/** Testes: troca o envio por uma função (null devolve ao SMTP das variáveis). */
+/** Testes: troca o envio por uma função (null devolve ao caminho das variáveis: serviço de envio ou SMTP). */
 export function setMailSender(sender: MailSender | null) {
   testSender = sender;
 }
 
+/**
+ * O que está errado na configuração do envio (hoje: o serviço de envio definido pela metade ou com endereço que não
+ * serve); null quando não há erro. Com erro, nada é enviado.
+ */
+export function mailConfigError(): string | null {
+  const notifier = notifierConfig();
+  return notifier && 'error' in notifier ? notifier.error : null;
+}
+
 function currentSender(): MailSender | null {
   if (testSender) return testSender;
+  const notifier = notifierConfig();
+  if (notifier) return 'error' in notifier ? null : notifierSender(notifier);
   const cfg = smtpConfig();
   if (!cfg) return null;
   const key = JSON.stringify(cfg);
