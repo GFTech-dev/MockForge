@@ -11,6 +11,7 @@ import { adminRoutes } from './routes/adminRoutes';
 import { SESSION_COOKIE } from './auth/session';
 import { workspaceRoutes } from './routes/workspaceRoutes';
 import { accountRoutes, signupBlockedReason } from './routes/accountRoutes';
+import { mailConfigError } from './mail';
 import { passwordClosed, ssoConfig, ssoRoutes } from './auth/sso';
 import { handleMockRequest } from './engine/routeHandler';
 import { closeDb, getDb, storedJwtSecret } from './db/database';
@@ -34,6 +35,9 @@ export async function buildApp(
   } else if (!passwordClosed()) {
     app.log.warn('SSO ligado, mas o login por senha continua aberto (SSO_ONLY diferente de "true").');
   }
+  // Vale com ou sem cadastro público: a redefinição de senha por e-mail também depende do envio.
+  const emailErrado = mailConfigError();
+  if (emailErrado) app.log.error(`Configuração do envio de e-mail errada, nenhum e-mail será enviado: ${emailErrado}.`);
   const semCadastro = signupBlockedReason();
   if (semCadastro) app.log.warn(`SIGNUP_ENABLED=true, mas o cadastro por e-mail e senha fica desligado: ${semCadastro}.`);
 
