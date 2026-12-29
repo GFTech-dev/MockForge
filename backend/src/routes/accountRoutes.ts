@@ -5,7 +5,7 @@ import { passwordClosed, ssoConfig } from '../auth/sso';
 import { consumeToken, createAccount, issueToken, peekToken } from '../auth/accounts';
 import { confirmationEmail, resetEmail } from '../auth/emails';
 import { clearFailures } from '../auth/loginThrottle';
-import { dispatchEmail, emailCapReached, mailConfigured, reserveEmail } from '../mail';
+import { dispatchEmail, emailCapReached, mailConfigError, mailConfigured, reserveEmail } from '../mail';
 import { publicBaseUrl } from '../publicUrl';
 import { publicMode } from '../quotas';
 import { perClientMax } from '../rateLimit';
@@ -13,9 +13,10 @@ import { checkLinkBody, confirmSignupBody, forgotPasswordBody, parseOr400, reset
 
 /**
  * O que a instância oferece a quem ainda não entrou.
- * - Cadastro por e-mail e senha: só com SIGNUP_ENABLED=true, SMTP e PUBLIC_URL configurados e o login por senha
- *   aberto. Sem SMTP o cadastro fica desligado: não se cria conta que não consegue confirmar o e-mail.
- * - Redefinição de senha por e-mail: com SMTP e PUBLIC_URL configurados e o login por senha aberto.
+ * - Cadastro por e-mail e senha: só com SIGNUP_ENABLED=true, o envio de e-mail (serviço de envio ou SMTP) e
+ *   PUBLIC_URL configurados e o login por senha aberto. Sem envio o cadastro fica desligado: não se cria conta que
+ *   não consegue confirmar o e-mail.
+ * - Redefinição de senha por e-mail: com o envio de e-mail e PUBLIC_URL configurados e o login por senha aberto.
  */
 export function accountFeatures() {
   const mailReady = mailConfigured() && publicBaseUrl() !== null;
@@ -31,7 +32,9 @@ export function signupBlockedReason(): string | null {
   if (!publicMode() || accountFeatures().signup) return null;
   if (passwordClosed()) return 'SSO_ONLY=true fecha o login por senha';
   if (!publicBaseUrl()) return 'falta PUBLIC_URL (os links dos e-mails saem dela)';
-  return 'falta configurar o envio de e-mail (SMTP_HOST e SMTP_FROM ou SMTP_USER)';
+  const invalid = mailConfigError();
+  if (invalid) return `a configuração do envio de e-mail está errada: ${invalid}`;
+  return 'falta configurar o envio de e-mail (NOTIFIER_URL e NOTIFIER_KEY, ou SMTP_HOST e SMTP_FROM ou SMTP_USER)';
 }
 
 // As respostas abaixo são as mesmas exista ou não a conta: o e-mail informado nunca é confirmado nem negado.
