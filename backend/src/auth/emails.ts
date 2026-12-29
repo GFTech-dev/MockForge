@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import type { MailMessage } from '../mail';
 
 /**
@@ -8,6 +9,13 @@ import type { MailMessage } from '../mail';
  * token não passa por log de requisição, de proxy nem pelo cabeçalho Referer. O painel lê o fragmento e manda o token
  * no corpo de um POST. (Os links antigos, com o token na query string, continuam abrindo a mesma tela.)
  */
+/**
+ * Chave de idempotência do e-mail de um link: sai do token, então identifica aquele link e nada mais (o token não
+ * dá para recuperar a partir dela). Pedir o link de novo gera outro token e, com ele, outra chave.
+ */
+const linkKey = (kind: 'confirm' | 'reset', token: string) =>
+  `mockforge-${kind}-${createHash('sha256').update(`mail:${kind}:${token}`).digest('hex')}`;
+
 const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -36,7 +44,8 @@ export function confirmationEmail(to: string, baseUrl: string, token: string): M
     to,
     subject: 'Confirme o seu cadastro no MockForge',
     text: [intro, '', action, '', url, '', footer].join('\n'),
-    html: layout('Confirme o seu cadastro', [intro, action], { label: 'Confirmar cadastro', url }, footer)
+    html: layout('Confirme o seu cadastro', [intro, action], { label: 'Confirmar cadastro', url }, footer),
+    idempotencyKey: linkKey('confirm', token)
   };
 }
 
@@ -49,6 +58,7 @@ export function resetEmail(to: string, name: string, baseUrl: string, token: str
     to,
     subject: 'Redefinição de senha do MockForge',
     text: [intro, '', action, '', url, '', footer].join('\n'),
-    html: layout('Redefinição de senha', [intro, action], { label: 'Escolher senha nova', url }, footer)
+    html: layout('Redefinição de senha', [intro, action], { label: 'Escolher senha nova', url }, footer),
+    idempotencyKey: linkKey('reset', token)
   };
 }
