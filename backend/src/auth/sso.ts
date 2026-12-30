@@ -24,6 +24,11 @@ import { publicMode } from '../quotas';
  * Papéis: lidos só das claims do projeto de SSO_PROJECT_ID. O papel SSO_ADMIN_ROLE (padrão "admin") dá o perfil de
  * administrador e a falta dele tira, a cada entrada pelo SSO. Sem SSO_PROJECT_ID nenhum papel é lido e o SSO não
  * muda o perfil de ninguém. SSO_REQUIRED_ROLE exige um papel para entrar e SSO_ONLY=true fecha o login por senha.
+ * SSO_NAME é o nome do provedor nos botões ("Entrar com {SSO_NAME}"); padrão "SSO".
+ *
+ * A volta para a tela de entrar leva o motivo em `?erro=` (o painel ainda aceita o antigo `?sso_erro=`): `sso`,
+ * `sso-expirado`, `sso-indisponivel`, `sem-permissao`, `email-nao-verificado`, `conta-desativada` e os próprios do
+ * MockForge (`sem-conta`, `outra-conta`, `conta-nao-confirmada`). O vínculo, com a pessoa já logada, usa `?sso_vinculo=`.
  */
 export interface SsoConfig {
   issuer: string;
@@ -33,10 +38,15 @@ export interface SsoConfig {
   requiredRole: string | null;
   adminRole: string;
   only: boolean;
+  /** Nome do provedor mostrado na tela (SSO_NAME). */
+  name: string;
   publicUrl: string;
 }
 
 const opt = (v: string | undefined) => (v && v.trim() ? v.trim() : null);
+
+/** Nome do provedor nos botões quando SSO_NAME não é dado. */
+export const DEFAULT_SSO_NAME = 'SSO';
 
 export function ssoConfig(): SsoConfig | null {
   const issuer = opt(process.env.SSO_ISSUER)?.replace(/\/$/, '');
@@ -51,11 +61,26 @@ export function ssoConfig(): SsoConfig | null {
     requiredRole: opt(process.env.SSO_REQUIRED_ROLE),
     adminRole: opt(process.env.SSO_ADMIN_ROLE) ?? 'admin',
     only: process.env.SSO_ONLY === 'true',
+    name: opt(process.env.SSO_NAME)?.slice(0, 60) ?? DEFAULT_SSO_NAME,
     publicUrl,
   };
 }
 
 export const passwordClosed = () => ssoConfig()?.only === true;
+
+/** O que a tela de entrar precisa saber do SSO (GET /_admin/auth/sso e GET /_admin/auth/config). */
+export function publicSsoInfo() {
+  const cfg = ssoConfig();
+  return { enabled: !!cfg, only: cfg?.only === true, name: cfg?.name ?? DEFAULT_SSO_NAME };
+}
+
+/** Falha de rede ou de tempo ao falar com o provedor (e não uma resposta recusada): o SSO está fora do alcance. */
+export function providerUnreachable(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return true;
+  // O fetch do Node falha com TypeError("fetch failed") e a causa de rede (ECONNREFUSED, ENOTFOUND...) em `cause`.
+  return err instanceof TypeError && err.message === 'fetch failed';
+}
 
 const STATE_COOKIE = 'mf_sso';
 const STATE_PATH = '/_admin/auth/sso';
@@ -75,7 +100,7 @@ interface Discovery {
 let cache: { issuer: string; doc: Discovery; keys: Jwk[]; at: number } | null = null;
 
 async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
-  // Provedor lento não segura o login por minutos: desiste em 10 s (o retorno cai em "?sso_erro=sso").
+  // Provedor lento não segura o login por minutos: desiste em 10 s (o retorno cai em "?erro=sso-indisponivel").
   const r = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error(`sso: ${new URL(url).pathname} ${r.status}`);
   return (await r.json()) as T;
@@ -167,13 +192,11 @@ async function syncRole(db: Db, cfg: SsoConfig, user: { id: string; role: string
 export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: boolean; jwtSecret: string }) {
   const secure = (request: FastifyRequest) => opts.cookieSecure || request.protocol === 'https';
 
-  fastify.get('/_admin/auth/sso', async () => {
-    const cfg = ssoConfig();
-    return { enabled: !!cfg, only: cfg?.only === true };
-  });
+  fastify.get('/_admin/auth/sso', async () => publicSsoInfo());
 
   /** Manda o navegador ao SSO; com `link`, a volta vincula a conta logada em vez de abrir uma sessão. */
-  const goToSso = async (request: FastifyRequest, reply: FastifyReply, link?: SsoState['link']) => {
+  /** `otherAccount`: a tela pediu "Entrar com outra conta" (quem voltou sem permissão): o provedor pergunta a conta. */
+  const goToSso = async (request: FastifyRequest, reply: FastifyReply, link?: SsoState['link'], otherAccount = false) => {
     const cfg = ssoConfig();
     if (!cfg) return reply.status(404).send({ error: 'SSO desligado.' });
     let doc: Discovery;
@@ -181,7 +204,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
       doc = (await discovery(cfg)).doc;
     } catch (err) {
       request.log.warn({ err }, 'sso: discovery falhou');
-      return reply.redirect(`${cfg.publicUrl}/?${link ? 'sso_vinculo' : 'sso_erro'}=sso`);
+      return reply.redirect(`${cfg.publicUrl}/?${link ? 'sso_vinculo' : 'erro'}=sso-indisponivel`);
     }
     const s: SsoState = { state: b64(randomBytes(24)), verifier: b64(randomBytes(32)), nonce: b64(randomBytes(24)), exp: Date.now() + 600_000, link };
     const scopes = ['openid', 'profile', 'email'];
@@ -196,6 +219,7 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
       nonce: s.nonce,
       code_challenge: b64(createHash('sha256').update(s.verifier).digest()),
       code_challenge_method: 'S256',
+      ...(otherAccount ? { prompt: 'select_account' } : {}),
     }).toString();
     // Lax: o retorno do SSO é uma navegação GET vinda de outro site.
     reply.setCookie(STATE_COOKIE, sealState(s, opts.jwtSecret), { path: STATE_PATH, httpOnly: true, sameSite: 'lax', secure: secure(request), maxAge: 600 });
@@ -204,7 +228,9 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
 
   const limited = { config: { rateLimit: { max: perClientMax(20), timeWindow: '1 minute' } } };
 
-  fastify.get('/_admin/auth/sso/start', limited, (request, reply) => goToSso(request, reply));
+  fastify.get('/_admin/auth/sso/start', limited, (request, reply) =>
+    goToSso(request, reply, undefined, (request.query as { conta?: string }).conta === 'outra')
+  );
 
   // Vínculo explícito: só quem está logado começa (o cookie da sessão é SameSite=Strict, então outro site não
   // consegue abrir este endereço em nome da pessoa). A volta do SSO grava o `sub` nesta conta.
@@ -220,9 +246,11 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
     // No fluxo de vínculo a pessoa já está logada: o motivo volta em ?sso_vinculo=, para o painel avisar.
     const back = (erro: string) => {
       reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });
-      return reply.redirect(`${cfg.publicUrl}/?${s?.link ? 'sso_vinculo' : 'sso_erro'}=${erro}`);
+      return reply.redirect(`${cfg.publicUrl}/?${s?.link ? 'sso_vinculo' : 'erro'}=${erro}`);
     };
-    if (!s || !q.code || q.state !== s.state) return back('sso');
+    // Sem o cookie de estado (10 minutos), a pessoa demorou na tela do SSO: o pedido venceu.
+    if (!s) return back('sso-expirado');
+    if (!q.code || q.state !== s.state) return back('sso');
 
     let claims: Record<string, unknown>;
     let roles: Set<string>;
@@ -252,14 +280,14 @@ export async function ssoRoutes(fastify: FastifyInstance, opts: { cookieSecure: 
       roles = new Set([...rolesOf(id, cfg.projectId), ...rolesOf(info, cfg.projectId)]);
     } catch (err) {
       request.log.warn({ err }, 'sso: retorno falhou');
-      return back('sso');
+      return back(providerUnreachable(err) ? 'sso-indisponivel' : 'sso');
     }
 
     const sub = typeof claims.sub === 'string' ? claims.sub : '';
     if (!sub) return back('sso');
     if (cfg.requiredRole && !roles.has(cfg.requiredRole)) return back('sem-permissao');
     const email = typeof claims.email === 'string' ? claims.email.trim().toLowerCase() : '';
-    if (!email || !(claims.email_verified === true || claims.email_verified === 'true')) return back('email');
+    if (!email || !(claims.email_verified === true || claims.email_verified === 'true')) return back('email-nao-verificado');
 
     const db = await getDb();
 

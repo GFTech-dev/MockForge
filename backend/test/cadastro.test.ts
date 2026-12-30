@@ -29,7 +29,7 @@ const usuario = async (email: string) => (await getDb()).get('SELECT * FROM user
 
 test('configuração pública: cadastro e redefinição ligados com SMTP e PUBLIC_URL', async () => {
   const cfg = (await app.inject({ method: 'GET', url: '/_admin/auth/config' })).json();
-  assert.deepEqual(cfg, { sso: { enabled: true, only: false }, signup: true, passwordReset: true });
+  assert.deepEqual(cfg, { sso: { enabled: true, only: false, name: 'SSO' }, signup: true, passwordReset: true });
 });
 
 test('cadastro: o pedido não cria conta; o link do e-mail usa PUBLIC_URL e a conta nasce na confirmação', async () => {
@@ -287,7 +287,7 @@ test('entrada pelo SSO sem conta: vira conta comum com workspace próprio, isola
 
   // E-mail não verificado no SSO não entra nem cria conta.
   const semVerificar = await entrarPeloSso(app, { sub: 'sub-eva', email: 'eva@exemplo.com', verificado: false });
-  assert.equal(motivoDe(semVerificar), 'email');
+  assert.equal(motivoDe(semVerificar), 'email-nao-verificado');
   assert.equal(await usuario('eva@exemplo.com'), undefined);
 
   // Papel "admin" em outro projeto não cria administrador.
@@ -345,7 +345,7 @@ test('vínculo com o SSO: explícito, a partir da conta logada, e depois entra p
 
   // E-mail não verificado no SSO: não vincula.
   const semVerificar = await entrarPeloSso(app, { sub: 'sub-gabi', email: 'gabi@exemplo.com', verificado: false }, { vincular: outra });
-  assert.equal(semVerificar.headers.location, 'https://mock.exemplo/?sso_vinculo=email');
+  assert.equal(semVerificar.headers.location, 'https://mock.exemplo/?sso_vinculo=email-nao-verificado');
   assert.equal((await eu(app, outra)).user.ssoLinked, 0);
 });
 
