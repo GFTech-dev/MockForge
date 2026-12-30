@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { errorParam } from './entrada';
 
 /**
  * A página de apresentação só existe quando o backend serve o index.html com
@@ -28,8 +29,9 @@ export function linkToken(key: (typeof LINK_PARAMS)[number]): string | null {
 
 function wantsLanding(): boolean {
   if (!landingEnabled()) return false;
-  // Volta do SSO com erro (/?sso_erro=...) e links dos e-mails (/#confirmar=..., /#redefinir=...): quem trata é o login.
-  if (new URLSearchParams(window.location.search).has('sso_erro') || LINK_PARAMS.some((key) => linkToken(key))) return false;
+  // Volta do SSO com erro (/?erro=..., ou o antigo /?sso_erro=...) e links dos e-mails (/#confirmar=..., /#redefinir=...):
+  // quem trata é o login.
+  if (errorParam(window.location.search) || LINK_PARAMS.some((key) => linkToken(key))) return false;
   return window.location.hash !== LOGIN_HASH;
 }
 

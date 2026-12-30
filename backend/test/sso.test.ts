@@ -2,10 +2,10 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
-import { entrarPeloSso, motivoDe, papeis, sessaoDe } from './oidc';
+import { EMISSOR_FORA_DO_AR, entrarPeloSso, motivoDe, papeis, sessaoDe } from './oidc';
 import { ADMIN, eu, login, startApp } from './helpers';
 import { getDb } from '../src/db/database';
-import { rolesOf } from '../src/auth/sso';
+import { providerUnreachable, rolesOf } from '../src/auth/sso';
 
 // Instância fechada (SIGNUP_ENABLED ausente): só entra quem já tem conta. O cadastro aberto está em cadastro.test.ts.
 const appPromise = startApp();
@@ -21,13 +21,18 @@ async function criarUsuario(email: string, password = 'senha-comum-1') {
 
 test('SSO: URL do provedor com PKCE e retorno no endereço público', async () => {
   const app = await appPromise;
-  assert.deepEqual((await app.inject({ method: 'GET', url: '/_admin/auth/sso' })).json(), { enabled: true, only: false });
+  assert.deepEqual((await app.inject({ method: 'GET', url: '/_admin/auth/sso' })).json(), { enabled: true, only: false, name: 'SSO' });
   const res = await app.inject({ method: 'GET', url: '/_admin/auth/sso/start' });
   const to = new URL(res.headers.location as string);
   assert.equal(to.origin + to.pathname, 'https://sso.exemplo/oauth/v2/authorize');
   assert.equal(to.searchParams.get('redirect_uri'), 'https://mock.exemplo/_admin/auth/sso/callback');
   assert.equal(to.searchParams.get('code_challenge_method'), 'S256');
   assert.match(to.searchParams.get('scope')!, /urn:zitadel:iam:org:project:id:123:aud/);
+  assert.equal(to.searchParams.has('prompt'), false);
+
+  // "Entrar com outra conta" (depois de voltar sem permissão): o provedor pergunta qual conta usar.
+  const outra = await app.inject({ method: 'GET', url: '/_admin/auth/sso/start?conta=outra' });
+  assert.equal(new URL(outra.headers.location as string).searchParams.get('prompt'), 'select_account');
 });
 
 test('SSO: entra quem tem conta com o mesmo e-mail confirmado, e a conta fica vinculada pelo sub', async () => {
@@ -55,13 +60,13 @@ test('SSO: recusa sem conta, e-mail não verificado no SSO, state trocado e assi
   const app = await appPromise;
   await criarUsuario('joao@exemplo.com');
   const semConta = await entrarPeloSso(app, { sub: 'sub-ninguem', email: 'ninguem@exemplo.com' });
-  assert.equal(semConta.headers.location, 'https://mock.exemplo/?sso_erro=sem-conta');
+  assert.equal(semConta.headers.location, 'https://mock.exemplo/?erro=sem-conta');
   assert.equal(sessaoDe(semConta), null);
   const db = await getDb();
   assert.equal(await db.get('SELECT id FROM users WHERE email = ?', ['ninguem@exemplo.com']), undefined, 'cadastro desligado: nenhuma conta é criada');
 
   const naoVerificado = await entrarPeloSso(app, { sub: 'sub-joao', email: 'joao@exemplo.com', verificado: false });
-  assert.equal(motivoDe(naoVerificado), 'email');
+  assert.equal(motivoDe(naoVerificado), 'email-nao-verificado');
   assert.equal(sessaoDe(naoVerificado), null);
   const state = await entrarPeloSso(app, { sub: 'sub-joao', email: 'joao@exemplo.com' }, { mexerNoState: true });
   assert.equal(motivoDe(state), 'sso');
@@ -70,6 +75,55 @@ test('SSO: recusa sem conta, e-mail não verificado no SSO, state trocado e assi
   assert.equal(sessaoDe(assinatura), null);
   const { ssoSub } = (await db.get<{ ssoSub: string | null }>('SELECT ssoSub FROM users WHERE email = ?', ['joao@exemplo.com']))!;
   assert.equal(ssoSub, null, 'nenhuma das tentativas recusadas vinculou a conta');
+});
+
+test('SSO: pedido vencido e provedor fora do ar voltam com o motivo certo', async () => {
+  const app = await appPromise;
+  await criarUsuario('ana@exemplo.com');
+  const pessoa = { sub: 'sub-ana', email: 'ana@exemplo.com' };
+
+  // Sem o cookie de estado: a pessoa demorou na tela do SSO e o pedido venceu.
+  const vencido = await entrarPeloSso(app, pessoa, { semCookie: true });
+  assert.equal(motivoDe(vencido), 'sso-expirado');
+  assert.equal(sessaoDe(vencido), null);
+
+  // O provedor some no meio da volta (erro de rede na troca do código).
+  const caiu = await entrarPeloSso(app, pessoa, { tokenForaDoAr: true });
+  assert.equal(motivoDe(caiu), 'sso-indisponivel');
+  assert.equal(sessaoDe(caiu), null);
+
+  // O provedor não responde na ida: volta para a tela, em vez de um erro.
+  const emissor = process.env.SSO_ISSUER;
+  process.env.SSO_ISSUER = EMISSOR_FORA_DO_AR;
+  try {
+    const ida = await app.inject({ method: 'GET', url: '/_admin/auth/sso/start' });
+    assert.equal(ida.statusCode, 302);
+    assert.equal(ida.headers.location, 'https://mock.exemplo/?erro=sso-indisponivel');
+  } finally {
+    process.env.SSO_ISSUER = emissor;
+  }
+});
+
+test('SSO: o nome do provedor nos botões vem de SSO_NAME (padrão neutro "SSO")', async () => {
+  const app = await appPromise;
+  const nome = async () => (await app.inject({ method: 'GET', url: '/_admin/auth/config' })).json().sso.name;
+  assert.equal(await nome(), 'SSO');
+  process.env.SSO_NAME = '  Acme Login  ';
+  try {
+    assert.equal(await nome(), 'Acme Login');
+    assert.equal((await app.inject({ method: 'GET', url: '/_admin/auth/sso' })).json().name, 'Acme Login');
+  } finally {
+    delete process.env.SSO_NAME;
+  }
+  assert.equal(await nome(), 'SSO');
+});
+
+test('SSO: só falha de rede ou de tempo conta como provedor fora do ar', () => {
+  assert.equal(providerUnreachable(new TypeError('fetch failed')), true);
+  assert.equal(providerUnreachable(Object.assign(new Error('demorou'), { name: 'TimeoutError' })), true);
+  assert.equal(providerUnreachable(new Error('sso: /oauth/v2/token 400')), false);
+  assert.equal(providerUnreachable(new Error('sso: assinatura inválida')), false);
+  assert.equal(providerUnreachable('texto'), false);
 });
 
 test('SSO: tomada de conta: a conta local com e-mail NÃO confirmado não é assumida pela entrada do SSO', async () => {

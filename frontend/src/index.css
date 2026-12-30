@@ -599,27 +599,58 @@ code, pre, .font-mono {
   box-shadow: 0 20px 25px -5px rgb(0 0 0 / 0.5);
 }
 
+/* Marca pequena no topo (volta para o início), título "Entrar no MockForge" e uma frase curta: o padrão das telas
+   de entrar das ferramentas, com a paleta do MockForge. */
 .login-brand {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 12px;
-  margin-bottom: 2rem;
+  gap: 8px;
+  margin-bottom: 1.5rem;
+  color: #fff;
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+.login-brand:focus-visible {
+  outline: 2px solid var(--login-accent);
+  outline-offset: 4px;
 }
 
 .login-brand-icon {
-  width: 40px;
-  height: 40px;
-  background-color: var(--login-accent);
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
+  background: linear-gradient(135deg, var(--primary), var(--accent-purple));
+  border-radius: var(--radius-sm);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .login-brand-name {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.login-title {
   font-size: 1.5rem;
-  font-weight: bold;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.login-lead {
+  margin-top: 0.5rem;
+  color: var(--login-text-muted);
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.login-title + .login-form,
+.login-lead + .login-form {
+  margin-top: 1.5rem;
+}
+
+.login-form + .login-form {
+  margin-top: 1rem;
 }
 
 .login-form {
@@ -662,21 +693,39 @@ code, pre, .font-mono {
 
 .login-submit {
   width: 100%;
+  min-height: 44px;
   background-color: var(--login-accent-strong);
   color: #fff;
   font-weight: 500;
-  padding: 0.75rem;
+  padding: 0.625rem 0.75rem;
   border-radius: 8px;
-  margin-top: 0.5rem;
   cursor: pointer;
   border: none;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
 }
 
-.login-submit:disabled {
+.login-submit:hover {
+  background-color: var(--login-accent);
+}
+
+/* Pressionado: um tom abaixo do normal (cor, sem movimento). */
+.login-submit:active {
+  background-color: var(--primary-hover);
+  opacity: 0.85;
+}
+
+.login-submit:focus-visible,
+.login-link:focus-visible {
+  outline: 2px solid var(--login-accent);
+  outline-offset: 2px;
+}
+
+.login-submit:disabled,
+.login-submit[aria-disabled='true'] {
   cursor: wait;
   opacity: 0.7;
 }
@@ -690,6 +739,57 @@ a.login-submit {
   background-color: transparent;
   border: 1px solid var(--login-border);
   color: var(--login-text-muted);
+}
+
+.login-submit-secondary:hover,
+.login-submit-secondary:active {
+  background-color: var(--login-border);
+  color: #fff;
+}
+
+/* Esqueleto do botão enquanto a configuração da entrada não chega. */
+.login-skeleton {
+  height: 44px;
+  border-radius: 8px;
+  background-color: var(--login-border);
+}
+
+.login-skeleton-line {
+  height: 12px;
+  width: 70%;
+  margin: 0 auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .login-skeleton {
+    animation: login-skeleton-pulse 1.4s ease-in-out infinite;
+  }
+}
+
+@keyframes login-skeleton-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.login-hint-center {
+  text-align: center;
+}
+
+/* Ação dentro do aviso de erro (ex.: "Entrar com outra conta"). */
+.login-error-action {
+  display: block;
+  width: fit-content;
+  margin-top: 0.5rem;
+  color: #fff;
+  font-weight: 500;
+  text-decoration: underline;
+  border-radius: 2px;
+}
+
+.login-error-action:focus-visible {
+  outline: 2px solid var(--login-accent);
+  outline-offset: 2px;
 }
 
 .login-separator {

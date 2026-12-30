@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Layers, Server } from 'lucide-react';
+import { KeyRound, Zap } from 'lucide-react';
+import { DEFAULT_SSO_NAME, ERROR_PARAMS, errorCode, errorParam, loginError } from '../lib/entrada';
 import { hashParams, LINK_PARAMS, linkToken } from '../lib/landing';
 
 /** Tela de carregamento enquanto o painel verifica se já existe uma sessão. */
@@ -11,43 +12,46 @@ export function LoadingScreen() {
   );
 }
 
-/** Motivos com que o SSO devolve para o painel (/?sso_erro=...). */
-const SSO_ERRORS: Record<string, string> = {
-  sso: 'Não foi possível entrar pelo SSO. Tente de novo.',
-  'sem-permissao': 'Sua conta do SSO não tem acesso ao MockForge.',
-  email: 'O SSO não confirmou o seu e-mail. Verifique o e-mail na sua conta do SSO.',
-  'sem-conta': 'Não há usuário do MockForge com o e-mail da sua conta do SSO. Peça a um administrador para criar.',
-  'outra-conta': 'O e-mail da sua conta do SSO já pertence a um usuário do MockForge vinculado a outra conta do SSO.',
-  'conta-nao-confirmada': 'Já existe um usuário do MockForge com este e-mail, sem o e-mail confirmado. Entre com a senha dele e vincule o SSO em Ajustes & Conta, ou fale com um administrador.',
-  'conta-desativada': 'Esta conta foi desativada. Fale com um administrador.',
-};
-
 /** O que a instância oferece a quem ainda não entrou (GET /_admin/auth/config). */
 interface AuthConfig {
-  sso: { enabled: boolean; only: boolean };
+  sso: { enabled: boolean; only: boolean; name?: string };
   signup: boolean;
   passwordReset: boolean;
 }
+
+/** Sem resposta do servidor: fica só a senha, como antes. */
+const FALLBACK_CONFIG: AuthConfig = { sso: { enabled: false, only: false }, signup: false, passwordReset: false };
 
 type View = 'login' | 'signup' | 'forgot' | 'confirm' | 'reset';
 
 /** O link do e-mail, conferido com o servidor ao abrir a tela (sem gastá-lo): só o link que vale mostra o formulário. */
 type LinkState = 'checking' | 'valid' | 'invalid' | 'unknown';
 
-const ENTRY_PARAMS = ['sso_erro', ...LINK_PARAMS];
+/** `saiu=1`: a pessoa acabou de sair do painel. */
+const ENTRY_PARAMS: readonly string[] = [...ERROR_PARAMS, 'saiu', ...LINK_PARAMS];
+
+const VIEW_TITLES: Record<View, string> = {
+  login: 'Entrar no MockForge',
+  signup: 'Criar conta',
+  forgot: 'Esqueci a senha',
+  confirm: 'Criar conta',
+  reset: 'Senha nova'
+};
 
 /**
- * Parâmetros da barra de endereço que abrem a tela certa: volta do SSO (query string) e links dos e-mails (fragmento;
- * os links antigos, na query string).
+ * Parâmetros da barra de endereço que abrem a tela certa: volta do SSO (query string, `?erro=` ou o antigo
+ * `?sso_erro=`) e links dos e-mails (fragmento; os links antigos, na query string). Do motivo do SSO só a query é
+ * guardada: a mensagem sai de um código conhecido (lib/entrada.ts), com o nome do provedor que a instância informar.
  */
-function readParams(): { view: View; token: string; error: string } {
-  const motivo = new URLSearchParams(window.location.search).get('sso_erro');
+function readParams(): { view: View; token: string; ssoSearch: string; signedOut: boolean } {
   const confirmar = linkToken('confirmar');
   const redefinir = linkToken('redefinir');
+  const search = window.location.search;
   return {
     view: confirmar ? 'confirm' : redefinir ? 'reset' : 'login',
     token: confirmar ?? redefinir ?? '',
-    error: motivo ? (SSO_ERRORS[motivo] ?? SSO_ERRORS.sso) : ''
+    ssoSearch: errorParam(search) ? search : '',
+    signedOut: new URLSearchParams(search).get('saiu') === '1'
   };
 }
 
@@ -117,11 +121,18 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
-  const [error, setError] = useState(initial.error);
-  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  // A volta do SSO com erro: a mensagem sai do código, com o nome do provedor que a instância informar.
+  const [ssoSearch, setSsoSearch] = useState(initial.ssoSearch);
+  const [notice, setNotice] = useState(initial.signedOut ? 'Você saiu do MockForge.' : '');
   const [busy, setBusy] = useState(false);
-  const [config, setConfig] = useState<AuthConfig>({ sso: { enabled: false, only: false }, signup: false, passwordReset: false });
+  // null enquanto a configuração não chega: a tela mostra o esqueleto, e não um formulário que pode sumir em seguida.
+  const [loaded, setConfig] = useState<AuthConfig | null>(null);
+  const config = loaded ?? FALLBACK_CONFIG;
   const { sso } = config;
+  const ssoName = sso.name?.trim() || DEFAULT_SSO_NAME;
+  const ssoCode = ssoSearch ? errorCode(errorParam(ssoSearch) ?? '') : '';
+  const [leaving, setLeaving] = useState(false);
   const [link, setLink] = useState<LinkState>('checking');
 
   const checkLink = useCallback(async () => {
@@ -141,13 +152,30 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
     void checkLink();
     fetch('/_admin/auth/config', { credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((c) => c && setConfig(c))
-      .catch(() => undefined); // sem resposta: fica só a senha
+      .then((c: AuthConfig | null) => {
+        const cfg = c?.sso ? c : FALLBACK_CONFIG;
+        // Só pelo SSO: os links de cadastro e de senha dos e-mails não valem mais (o servidor recusa); fica a entrada.
+        if (cfg.sso.only) setView('login');
+        setConfig(cfg);
+      })
+      .catch(() => setConfig(FALLBACK_CONFIG)); // sem resposta: fica só a senha
+    // Voltar do provedor pelo botão Voltar do navegador traz a página do cache: o botão do SSO volta ao normal.
+    const onPageShow = () => setLeaving(false);
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
   }, [checkLink]);
+
+  useEffect(() => {
+    document.title = `${view === 'login' ? 'Entrar' : VIEW_TITLES[view]} | MockForge`;
+    return () => {
+      document.title = 'MockForge';
+    };
+  }, [view]);
 
   const go = (next: View) => {
     setView(next);
     setError('');
+    setSsoSearch('');
     setNotice('');
     setPassword('');
     setConfirmation('');
@@ -158,6 +186,7 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
     e.preventDefault();
     if (busy) return;
     setError('');
+    setSsoSearch('');
     setNotice('');
     setBusy(true);
     try {
@@ -204,11 +233,17 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
     setNotice(data.message || 'Senha redefinida. Entre com a senha nova.');
   });
 
+  const shownError = error || (ssoSearch ? loginError(ssoSearch, ssoName) : '');
   const messages = (
     <>
-      {error && (
+      {shownError && (
         <div className="login-error" role="alert">
-          {error}
+          {shownError}
+          {ssoCode === 'sem-permissao' && sso.enabled && (
+            <a href="/_admin/auth/sso/start?conta=outra" className="login-error-action">
+              Entrar com outra conta
+            </a>
+          )}
         </div>
       )}
       {notice && (
@@ -325,23 +360,37 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
   } else {
     content = (
       <>
-        {sso.enabled && (
+        {(shownError || notice || sso.enabled) && (
           <div className="login-form">
-            {sso.only && messages}
-            {/* Link comum: o navegador segue os redirecionamentos até o SSO e volta. */}
-            <a href="/_admin/auth/sso/start" className="login-submit">
-              Entrar com GFTech SSO
-            </a>
-            {!sso.only && <div className="login-separator">ou com e-mail e senha</div>}
+            {messages}
+            {sso.enabled && (
+              <>
+                {/* Link comum: o navegador segue os redirecionamentos até o SSO e volta. */}
+                <a
+                  href="/_admin/auth/sso/start"
+                  className="login-submit"
+                  aria-busy={leaving}
+                  aria-disabled={leaving}
+                  onClick={(e) => {
+                    if (leaving) e.preventDefault();
+                    else setLeaving(true);
+                  }}
+                >
+                  <KeyRound size={18} aria-hidden="true" />
+                  {leaving ? `Abrindo o ${ssoName}...` : ssoCode === 'sso-indisponivel' ? 'Tentar de novo' : `Entrar com ${ssoName}`}
+                </a>
+                <p className="login-hint login-hint-center">Você entra na página do {ssoName} e volta para cá já conectado.</p>
+                {!sso.only && <div className="login-separator">ou com e-mail e senha</div>}
+              </>
+            )}
           </div>
         )}
         {!sso.only && (
           <form onSubmit={handleLogin} className="login-form">
-            {messages}
             <Field id="login-email" label="E-mail" type="email" value={email} onChange={setEmail} autoComplete="username" placeholder="voce@empresa.com" />
             <Field id="login-password" label="Senha" type="password" value={password} onChange={setPassword} autoComplete="current-password" placeholder="••••••••" />
             <button type="submit" disabled={busy} aria-busy={busy} className={sso.enabled ? 'login-submit login-submit-secondary' : 'login-submit'}>
-              <Server size={18} /> {busy ? 'Entrando...' : 'Entrar no Painel'}
+              {busy ? 'Entrando...' : 'Entrar'}
             </button>
             {(config.signup || config.passwordReset) && (
               <div className="login-links">
@@ -352,11 +401,12 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
                 )}
                 {config.passwordReset && (
                   <button type="button" className="login-link" onClick={() => go('forgot')}>
-                    Esqueci minha senha
+                    Esqueci a senha
                   </button>
                 )}
               </div>
             )}
+            {/* Dica da instalação: só com o login por senha aberto (com SSO_ONLY ela não serve para nada). */}
             {!config.signup && (
               <p className="login-hint">
                 Primeiro acesso: o administrador é o de <code>ADMIN_EMAIL</code>, e a senha dele aparece no log do servidor (ou é a definida em{' '}
@@ -369,17 +419,32 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
     );
   }
 
+  if (!loaded && view === 'login') {
+    // Esqueleto do tamanho do botão até a configuração chegar: sem o formulário de senha piscando antes do SSO.
+    content = (
+      <div className="login-form" aria-busy="true">
+        <span className="visually-hidden" role="status">
+          Carregando as formas de entrar...
+        </span>
+        <div className="login-skeleton" />
+        <div className="login-skeleton login-skeleton-line" />
+      </div>
+    );
+  }
+
   return (
     <div className="login-page">
-      <div className="login-card">
-        <div className="login-brand">
-          <div className="login-brand-icon">
-            <Layers size={24} />
-          </div>
-          <h1 className="login-brand-name">MockForge</h1>
-        </div>
+      <main className="login-card">
+        <a href="/" className="login-brand">
+          <span className="login-brand-icon">
+            <Zap size={16} aria-hidden="true" />
+          </span>
+          <span className="login-brand-name">MockForge</span>
+        </a>
+        <h1 className="login-title">{VIEW_TITLES[view]}</h1>
+        {view === 'login' && <p className="login-lead">Os mocks de API da sua equipe, com dados realistas, num painel só.</p>}
         {content}
-      </div>
+      </main>
     </div>
   );
 }

@@ -19,6 +19,11 @@ const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'k1', alg: 'RS256', u
 let idClaims: Record<string, unknown> = {};
 let userinfo: Record<string, unknown> = {};
 let chave = privateKey;
+/** O token do provedor falha com erro de rede (provedor fora do ar no meio da volta). */
+let tokenForaDoAr = false;
+
+/** Emissor que não responde: a discovery dele falha como o fetch do Node falha sem rede. */
+export const EMISSOR_FORA_DO_AR = 'https://fora.exemplo';
 
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
 const jwt = (claims: Record<string, unknown>) => {
@@ -30,6 +35,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   const ok = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'content-type': 'application/json' } });
+  if (new URL(url).origin === EMISSOR_FORA_DO_AR ||(tokenForaDoAr && url.endsWith('/oauth/v2/token'))) throw new TypeError('fetch failed');
   if (url.endsWith('/.well-known/openid-configuration'))
     return ok({ issuer: 'https://sso.exemplo', authorization_endpoint: 'https://sso.exemplo/oauth/v2/authorize', token_endpoint: 'https://sso.exemplo/oauth/v2/token', userinfo_endpoint: 'https://sso.exemplo/oidc/v1/userinfo', jwks_uri: 'https://sso.exemplo/oauth/v2/keys' });
   if (url.endsWith('/oauth/v2/keys')) return ok({ keys: [jwk] });
@@ -63,6 +69,10 @@ export interface Ida {
   vincular?: string;
   mexerNoState?: boolean;
   assinarComOutraChave?: boolean;
+  /** Volta sem o cookie de estado (venceu enquanto a pessoa estava na tela do SSO). */
+  semCookie?: boolean;
+  /** O provedor sai do ar entre a ida e a volta (a troca do código falha com erro de rede). */
+  tokenForaDoAr?: boolean;
   /** Roda entre a ida ao SSO e a volta (ex.: a pessoa sai do painel no meio do caminho). */
   antesDeVoltar?: () => Promise<unknown>;
 }
@@ -85,10 +95,16 @@ export async function entrarPeloSso(app: FastifyInstance, pessoa: Pessoa, ida: I
   const state = ida.mexerNoState ? 'outro' : to.searchParams.get('state');
   await ida.antesDeVoltar?.();
   chave = ida.assinarComOutraChave ? outra.privateKey : privateKey;
+  tokenForaDoAr = ida.tokenForaDoAr === true;
   try {
-    return await app.inject({ method: 'GET', url: `/_admin/auth/sso/callback?code=abc&state=${state}`, headers: { cookie: `mf_sso=${cookie.value}` } });
+    return await app.inject({
+      method: 'GET',
+      url: `/_admin/auth/sso/callback?code=abc&state=${state}`,
+      headers: ida.semCookie ? {} : { cookie: `mf_sso=${cookie.value}` }
+    });
   } finally {
     chave = privateKey;
+    tokenForaDoAr = false;
   }
 }
 
@@ -100,8 +116,9 @@ export function sessaoDe(res: Retorno): string | null {
   return cookie?.value ? `mf_session=${cookie.value}` : null;
 }
 
-/** Motivo com que o retorno voltou ao painel (?sso_erro= ou ?sso_vinculo=); null quando entrou. */
+/** Motivo com que o retorno voltou ao painel (?erro= ou, no vínculo, ?sso_vinculo=); null quando entrou. */
 export function motivoDe(res: Retorno): string | null {
   const to = new URL(res.headers.location as string);
-  return to.searchParams.get('sso_erro') ?? to.searchParams.get('sso_vinculo');
+  assert.equal(to.searchParams.has('sso_erro'), false, 'o motivo vai em ?erro=, não no antigo ?sso_erro=');
+  return to.searchParams.get('erro') ?? to.searchParams.get('sso_vinculo');
 }
