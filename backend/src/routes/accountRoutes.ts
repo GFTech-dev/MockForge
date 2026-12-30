@@ -1,7 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
 import { getDb } from '../db/database';
-import { passwordClosed, ssoConfig } from '../auth/sso';
+import { passwordClosed, publicSsoInfo, ssoConfig } from '../auth/sso';
 import { consumeToken, createAccount, issueToken, peekToken } from '../auth/accounts';
 import { confirmationEmail, resetEmail } from '../auth/emails';
 import { clearFailures } from '../auth/loginThrottle';
@@ -53,10 +53,7 @@ export async function accountRoutes(fastify: FastifyInstance) {
   // Só a mensagem do erro: o conteúdo do e-mail (com o link) nunca vai para o log.
   const mailFailed = (err: unknown) => fastify.log.error({ erro: err instanceof Error ? err.message : String(err) }, 'e-mail: envio falhou');
 
-  fastify.get('/_admin/auth/config', async () => {
-    const sso = ssoConfig();
-    return { sso: { enabled: !!sso, only: sso?.only === true }, ...accountFeatures() };
-  });
+  fastify.get('/_admin/auth/config', async () => ({ sso: publicSsoInfo(), ...accountFeatures() }));
 
   // Pedido de cadastro (e de reenvio do link: pedir de novo manda um link novo e invalida o anterior).
   fastify.post('/_admin/auth/signup', perHour(5), async (request, reply) => {
