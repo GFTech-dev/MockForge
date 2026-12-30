@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { apiFetch, setUnauthorizedHandler } from '../api';
+import { LOGIN_HASH } from '../lib/landing';
 import type { User, Workspace } from '../types';
 
 export type AuthState = 'checking' | 'out' | 'in';
@@ -73,6 +74,8 @@ export function useSession() {
       // mesmo sem resposta, a sessão local é encerrada
     }
     clearSession();
+    // Volta à tela de entrar com o aviso de que saiu (contrato ?saiu=1); a recarga descarta o que o painel tinha na memória.
+    window.location.assign(`/?saiu=1${LOGIN_HASH}`);
   }, [clearSession]);
 
   return { authState, user, workspaces, activeWorkspace, setActiveWorkspace, login, logout, refresh };

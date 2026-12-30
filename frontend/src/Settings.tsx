@@ -4,6 +4,7 @@ import type { ConfirmOptions } from './components/Feedback';
 import type { User, Workspace } from './types';
 import { parseDbDate } from './lib/dates';
 import { copyText } from './lib/clipboard';
+import { DEFAULT_SSO_NAME } from './lib/entrada';
 
 interface Member {
   id: string;
@@ -55,6 +56,8 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
   // Chave recém-gerada (e o workspace dela): fica só na memória desta tela, até ela fechar ou outra chave ser gerada.
   const [newApiKey, setNewApiKey] = useState<{ wsId: string; key: string } | null>(null);
   const [ssoEnabled, setSsoEnabled] = useState(false);
+  // Nome do provedor nos textos (SSO_NAME da instância; padrão neutro).
+  const [ssoName, setSsoName] = useState(DEFAULT_SSO_NAME);
   const [unlinkPassword, setUnlinkPassword] = useState('');
 
   // Workspace
@@ -75,7 +78,10 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
     if (user.role === 'admin') fetchUsers();
     apiFetch('/_admin/auth/config')
       .then((res) => (res.ok ? res.json() : null))
-      .then((config) => setSsoEnabled(Boolean(config?.sso?.enabled)))
+      .then((config) => {
+        setSsoEnabled(Boolean(config?.sso?.enabled));
+        if (typeof config?.sso?.name === 'string' && config.sso.name.trim()) setSsoName(config.sso.name.trim());
+      })
       .catch(() => undefined);
   }, []);
 
@@ -380,11 +386,11 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
               </div>
               {ssoEnabled && (
                 <div className="card-panel">
-                  <h3 className="card-title" style={{ marginBottom: '1rem' }}>Entrada pelo SSO</h3>
+                  <h3 className="card-title" style={{ marginBottom: '1rem' }}>Entrada pelo {ssoName}</h3>
                   {user.ssoLinked ? (
                     <>
                       <p className="field-hint" style={{ marginBottom: '1rem' }}>
-                        Esta conta está vinculada ao GFTech SSO.
+                        Esta conta está vinculada ao {ssoName}.
                         {user.hasPassword ? ' Para desvincular, confirme a sua senha: a conta passa a entrar só com e-mail e senha.' : ' Ela não tem senha, por isso não pode ser desvinculada.'}
                       </p>
                       {Boolean(user.hasPassword) && (
@@ -393,17 +399,17 @@ export function Settings({ user, initialTab = 'profile', onClose, apiFetch, show
                             <label htmlFor="unlink-password">Senha Atual</label>
                             <input id="unlink-password" name="unlinkPassword" className="form-control" type="password" autoComplete="current-password" required value={unlinkPassword} onChange={e => setUnlinkPassword(e.target.value)} />
                           </div>
-                          <button type="submit" className="btn-secondary" style={{ height: '34px' }}>Desvincular do SSO</button>
+                          <button type="submit" className="btn-secondary" style={{ height: '34px' }}>Desvincular do {ssoName}</button>
                         </form>
                       )}
                     </>
                   ) : (
                     <>
                       <p className="field-hint" style={{ marginBottom: '1rem' }}>
-                        Vincule a sua conta do GFTech SSO para entrar também por ele. Você é levado ao SSO e volta para cá.
+                        Vincule a sua conta do {ssoName} para entrar também por ele. Você é levado ao {ssoName} e volta para cá.
                       </p>
                       {/* Link comum: o navegador segue os redirecionamentos até o SSO e volta. */}
-                      <a href="/_admin/auth/sso/link/start" className="btn-primary" style={{ width: 'fit-content', textDecoration: 'none' }}>Vincular ao GFTech SSO</a>
+                      <a href="/_admin/auth/sso/link/start" className="btn-primary" style={{ width: 'fit-content', textDecoration: 'none' }}>Vincular ao {ssoName}</a>
                     </>
                   )}
                 </div>
