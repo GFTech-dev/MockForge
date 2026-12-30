@@ -5,8 +5,8 @@ WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
-# Lint antes de compilar: erro do lint não deixa a imagem sair (avisos passam).
-RUN npm run lint && npm run build
+# Lint e testes antes de compilar: erro de um deles não deixa a imagem sair (avisos do lint passam).
+RUN npm run lint && npm test && npm run build
 
 # STAGE 2: build do backend (TypeScript)
 FROM node:24-bookworm-slim AS backend-builder
