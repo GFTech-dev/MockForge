@@ -73,3 +73,43 @@ export function loginError(search: string, ssoName: string = DEFAULT_SSO_NAME): 
   if (!raw) return '';
   return messageOf(MESSAGES, errorCode(raw), MESSAGES.sso)(ssoName || DEFAULT_SSO_NAME);
 }
+
+/**
+ * Os motivos que mandam falar com alguém, quando a instância informa um e-mail de suporte (SUPPORT_EMAIL no
+ * backend): o texto termina chamando o suporte, e a tela põe o e-mail como link mailto: logo depois.
+ */
+const SUPPORT_MESSAGES: Record<string, (sso: string) => string> = {
+  'sem-permissao': (sso) => `A sua conta do ${sso} não tem acesso ao MockForge. Para pedir o acesso, fale com o suporte pelo e-mail`,
+  'conta-desativada': () => 'Esta conta foi desativada. Fale com o suporte pelo e-mail',
+  'sem-conta': (sso) => `Não há usuário do MockForge com o e-mail da sua conta do ${sso}. Peça a criação ao suporte pelo e-mail`,
+  'conta-nao-confirmada': () =>
+    'Já existe um usuário do MockForge com este e-mail, sem o e-mail confirmado. Entre com a senha dele e vincule o SSO em Ajustes & Conta, ou fale com o suporte pelo e-mail',
+};
+
+/** Mesmo formato que o backend aceita em SUPPORT_EMAIL: sem espaço, aspas, sinais de tag nem o que muda um mailto:. */
+const SIMPLE_EMAIL = /^[^\s@<>"'`()\\,;:?&#%/]+@[^\s@<>"'`()\\,;:?&#%/]+\.[^\s@<>"'`()\\,;:?&#%/.]+$/;
+
+/** O e-mail de suporte que a instância informou, se tiver formato de e-mail; senão null. */
+export function validSupportEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim();
+  return value.length <= 254 && SIMPLE_EMAIL.test(value) ? value : null;
+}
+
+/**
+ * A mensagem da volta do SSO com o contato do suporte, quando há um: `supportEmail` vem preenchido só para os motivos
+ * que mandam falar com alguém e só com um e-mail válido. Sem e-mail, é a mesma mensagem de `loginError`.
+ */
+export function loginMessage(
+  search: string,
+  ssoName: string = DEFAULT_SSO_NAME,
+  supportEmail?: unknown
+): { text: string; supportEmail: string | null } {
+  const raw = errorParam(search);
+  if (!raw) return { text: '', supportEmail: null };
+  const email = validSupportEmail(supportEmail);
+  const code = errorCode(raw);
+  const withSupport = email ? new Map(Object.entries(SUPPORT_MESSAGES)).get(code) : undefined;
+  if (email && typeof withSupport === 'function') return { text: withSupport(ssoName || DEFAULT_SSO_NAME), supportEmail: email };
+  return { text: loginError(search, ssoName), supportEmail: null };
+}
