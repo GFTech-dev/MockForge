@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { KeyRound, Zap } from 'lucide-react';
-import { DEFAULT_SSO_NAME, ERROR_PARAMS, errorCode, errorParam, loginError } from '../lib/entrada';
+import { DEFAULT_SSO_NAME, ERROR_PARAMS, errorCode, errorParam, loginMessage } from '../lib/entrada';
 import { hashParams, LINK_PARAMS, linkToken } from '../lib/landing';
 
 /** Tela de carregamento enquanto o painel verifica se já existe uma sessão. */
@@ -17,6 +17,8 @@ interface AuthConfig {
   sso: { enabled: boolean; only: boolean; name?: string };
   signup: boolean;
   passwordReset: boolean;
+  /** E-mail de suporte da instância (SUPPORT_EMAIL); ausente quando não configurado. */
+  supportEmail?: string;
 }
 
 /** Sem resposta do servidor: fica só a senha, como antes. */
@@ -233,12 +235,24 @@ export function LoginScreen({ onLogin }: { onLogin: (email: string, password: st
     setNotice(data.message || 'Senha redefinida. Entre com a senha nova.');
   });
 
-  const shownError = error || (ssoSearch ? loginError(ssoSearch, ssoName) : '');
+  // Erro do formulário vale mais que o da volta do SSO; o contato do suporte só acompanha o da volta do SSO.
+  const ssoMessage = !error && ssoSearch ? loginMessage(ssoSearch, ssoName, config.supportEmail) : null;
+  const shownError = error || ssoMessage?.text || '';
+  const support = ssoMessage?.supportEmail ?? null;
   const messages = (
     <>
       {shownError && (
         <div className="login-error" role="alert">
           {shownError}
+          {support && (
+            <>
+              {' '}
+              <a href={`mailto:${support}`} className="login-error-link">
+                {support}
+              </a>
+              .
+            </>
+          )}
           {ssoCode === 'sem-permissao' && sso.enabled && (
             <a href="/_admin/auth/sso/start?conta=outra" className="login-error-action">
               Entrar com outra conta
