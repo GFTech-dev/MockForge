@@ -9,6 +9,7 @@ import { dispatchEmail, emailCapReached, mailConfigError, mailConfigured, reserv
 import { publicBaseUrl } from '../publicUrl';
 import { publicMode } from '../quotas';
 import { perClientMax } from '../rateLimit';
+import { supportEmail } from '../support';
 import { checkLinkBody, confirmSignupBody, forgotPasswordBody, parseOr400, resetWithTokenBody, signupBody, unlinkSsoBody } from '../validation';
 
 /**
@@ -53,7 +54,11 @@ export async function accountRoutes(fastify: FastifyInstance) {
   // Só a mensagem do erro: o conteúdo do e-mail (com o link) nunca vai para o log.
   const mailFailed = (err: unknown) => fastify.log.error({ erro: err instanceof Error ? err.message : String(err) }, 'e-mail: envio falhou');
 
-  fastify.get('/_admin/auth/config', async () => ({ sso: publicSsoInfo(), ...accountFeatures() }));
+  // supportEmail só aparece com SUPPORT_EMAIL válida: sem ela, a resposta é a de sempre.
+  fastify.get('/_admin/auth/config', async () => {
+    const support = supportEmail();
+    return { sso: publicSsoInfo(), ...accountFeatures(), ...(support ? { supportEmail: support } : {}) };
+  });
 
   // Pedido de cadastro (e de reenvio do link: pedir de novo manda um link novo e invalida o anterior).
   fastify.post('/_admin/auth/signup', perHour(5), async (request, reply) => {

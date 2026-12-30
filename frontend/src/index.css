@@ -787,7 +787,17 @@ a.login-submit {
   border-radius: 2px;
 }
 
-.login-error-action:focus-visible {
+/* E-mail de suporte no meio do texto do aviso (SUPPORT_EMAIL): link na linha, quebrando se não couber. */
+.login-error-link {
+  color: #fff;
+  font-weight: 500;
+  text-decoration: underline;
+  border-radius: 2px;
+  overflow-wrap: anywhere;
+}
+
+.login-error-action:focus-visible,
+.login-error-link:focus-visible {
   outline: 2px solid var(--login-accent);
   outline-offset: 2px;
 }
