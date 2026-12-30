@@ -35,7 +35,7 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   const ok = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { 'content-type': 'application/json' } });
-  if (url.startsWith(EMISSOR_FORA_DO_AR) || (tokenForaDoAr && url.endsWith('/oauth/v2/token'))) throw new TypeError('fetch failed');
+  if (new URL(url).origin === EMISSOR_FORA_DO_AR ||(tokenForaDoAr && url.endsWith('/oauth/v2/token'))) throw new TypeError('fetch failed');
   if (url.endsWith('/.well-known/openid-configuration'))
     return ok({ issuer: 'https://sso.exemplo', authorization_endpoint: 'https://sso.exemplo/oauth/v2/authorize', token_endpoint: 'https://sso.exemplo/oauth/v2/token', userinfo_endpoint: 'https://sso.exemplo/oidc/v1/userinfo', jwks_uri: 'https://sso.exemplo/oauth/v2/keys' });
   if (url.endsWith('/oauth/v2/keys')) return ok({ keys: [jwk] });

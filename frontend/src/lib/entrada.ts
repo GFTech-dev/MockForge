@@ -26,6 +26,14 @@ const ALIASES: Record<string, string> = { email: 'email-nao-verificado' };
 
 const own = (map: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(map, key);
 
+type Message = (sso: string) => string;
+
+/** Só chave própria da tabela vira função: nome vindo da URL nunca escolhe o que é chamado. */
+const messageOf = (map: Record<string, Message>, code: string, fallback: Message): Message => {
+  const found = new Map(Object.entries(map)).get(code);
+  return typeof found === 'function' ? found : fallback;
+};
+
 /** O código conhecido para o valor da URL (ou "sso", o genérico). */
 export function errorCode(raw: string): string {
   const code = own(ALIASES, raw) ? ALIASES[raw] : raw;
@@ -56,13 +64,12 @@ const LINK_MESSAGES: Record<string, (sso: string) => string> = {
 /** A mensagem para a volta do vínculo (código desconhecido vira o aviso genérico). */
 export function linkError(raw: string, ssoName: string = DEFAULT_SSO_NAME): string {
   const code = own(ALIASES, raw) ? ALIASES[raw] : raw;
-  return LINK_MESSAGES[own(LINK_MESSAGES, code) ? code : 'sso'](ssoName || DEFAULT_SSO_NAME);
+  return messageOf(LINK_MESSAGES, code, LINK_MESSAGES.sso)(ssoName || DEFAULT_SSO_NAME);
 }
 
 /** A mensagem da tela para a volta do SSO, ou '' quando não houve erro. */
 export function loginError(search: string, ssoName: string = DEFAULT_SSO_NAME): string {
   const raw = errorParam(search);
   if (!raw) return '';
-  const code = errorCode(raw);
-  return MESSAGES[code](ssoName || DEFAULT_SSO_NAME);
+  return messageOf(MESSAGES, errorCode(raw), MESSAGES.sso)(ssoName || DEFAULT_SSO_NAME);
 }
