@@ -118,6 +118,23 @@ test('SSO: o nome do provedor nos botões vem de SSO_NAME (padrão neutro "SSO")
   assert.equal(await nome(), 'SSO');
 });
 
+test('SUPPORT_EMAIL: o e-mail de suporte só vai para a tela quando definido e válido', async () => {
+  const app = await appPromise;
+  const config = async () => (await app.inject({ method: 'GET', url: '/_admin/auth/config' })).json();
+  delete process.env.SUPPORT_EMAIL;
+  assert.equal('supportEmail' in (await config()), false, 'sem a variável a resposta é a de sempre');
+  try {
+    process.env.SUPPORT_EMAIL = '  suporte@exemplo.com  ';
+    assert.equal((await config()).supportEmail, 'suporte@exemplo.com');
+    for (const invalido of ['', '   ', 'suporte', 'suporte@exemplo', 'a b@exemplo.com', 'x@exemplo.com?subject=oi', '<a>@exemplo.com', 'javascript:alert(1)@x.com']) {
+      process.env.SUPPORT_EMAIL = invalido;
+      assert.equal('supportEmail' in (await config()), false, invalido);
+    }
+  } finally {
+    delete process.env.SUPPORT_EMAIL;
+  }
+});
+
 test('SSO: só falha de rede ou de tempo conta como provedor fora do ar', () => {
   assert.equal(providerUnreachable(new TypeError('fetch failed')), true);
   assert.equal(providerUnreachable(Object.assign(new Error('demorou'), { name: 'TimeoutError' })), true);

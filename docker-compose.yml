@@ -18,8 +18,9 @@ services:
       # - COOKIE_SECURE=true                      # use atrás de HTTPS
       # - TRUST_PROXY=172.16.0.0/12               # redes do proxy reverso cujo X-Forwarded-For vale (padrão: loopback e 10.42.0.0/16)
       # - PUBLIC_URL=https://mock.exemplo.com     # endereço público (obrigatório para o SSO)
-      # - SSO_ISSUER=https://sso.apps.gftech.dev.br  # login pelo SSO (+ SSO_CLIENT_ID, SSO_CLIENT_SECRET)
+      # - SSO_ISSUER=https://sso.exemplo.com     # login pelo SSO (+ SSO_CLIENT_ID, SSO_CLIENT_SECRET)
       # - SSO_NAME=SSO                            # nome do provedor no botão "Entrar com ..." (padrão: SSO)
+      # - SUPPORT_EMAIL=suporte@exemplo.com       # e-mail de suporte nos avisos da tela de entrar (sem padrão)
       # - SIGNUP_ENABLED=true                    # cadastro público (padrão: desligado); por senha, pede o envio de e-mail:
       #                                           #   SMTP_HOST, SMTP_USER, SMTP_PASSWORD, ou um serviço de envio (as duas abaixo)
       # - NOTIFIER_URL=https://notifier.example.com  # serviço de envio compatível com a API do Notifier (no lugar do SMTP)
